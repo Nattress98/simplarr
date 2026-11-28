@@ -1,0 +1,27 @@
+using System.Net;
+using Signal.Api.Services.Providers;
+
+namespace Signal.Tests.Providers;
+
+public sealed class XtreamClientTests
+{
+    [Fact]
+    public async Task FetchesAndMapsCategoriesAndLiveStreams()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.Query.Contains("get_live_categories", StringComparison.Ordinal)
+            ? "[{\"category_id\":4,\"category_name\":\"Sports\"}]"
+            : "[{\"stream_id\":12,\"name\":\"Sports HD\",\"category_id\":4,\"epg_channel_id\":\"sports.uk\",\"container_extension\":\"m3u8\"}]");
+        var client = new XtreamClient(new HttpClient(handler), new Uri("https://iptv.example/"), "user", "secret");
+        var channel = Assert.Single(await client.GetLiveChannelsAsync());
+        Assert.Equal("Sports", channel.Category);
+        Assert.Equal("sports.uk", channel.EpgChannelId);
+        Assert.Equal("m3u8", channel.ContainerExtension);
+        Assert.Contains("/live/user/secret/12.m3u8", channel.StreamUrl);
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, string> response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response(request)) });
+    }
+}

@@ -1,0 +1,24 @@
+services:
+  signal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      SIGNAL_DB_PATH: /data/signal.db
+      Authentication__Enabled: ${Authentication__Enabled:-false}
+      Authentication__LocalRegistrationEnabled: ${Authentication__LocalRegistrationEnabled:-false}
+      SIGNAL_ADMIN_EMAIL: ${SIGNAL_ADMIN_EMAIL:-}
+      SIGNAL_ADMIN_PASSWORD: ${SIGNAL_ADMIN_PASSWORD:-}
+    volumes:
+      - signal-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  signal-data:
