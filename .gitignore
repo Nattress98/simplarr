@@ -8,4 +8,5 @@
 *.user
 *.suo
 data/
+**/*-keys/
 *.log

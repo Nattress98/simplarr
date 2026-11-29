@@ -1,12 +1,14 @@
 # Signal
 
-Signal is a self-hostable IPTV discovery platform. The implementation is starting with a provider parsing vertical slice.
+Signal is a self-hostable IPTV discovery platform. Its first usable slice connects, tests, and saves M3U and Xtream live-TV providers.
 
 ## Current slice
 
 - ASP.NET Core 10 API with `/api/v1/health`, `/api/v1/installation`, development OpenAPI, and optional local Identity authentication.
 - Common live-channel model, M3U parser for channel number, country, language and catch-up metadata, and Xtream live categories/streams client with stream-format metadata.
-- xUnit provider parser/client tests, opt-in live-provider checks, and authentication integration tests.
+- Provider add, edit, remove, list, and connection-test API endpoints, plus a web form that previews channel metadata before saving.
+- Provider credentials encrypted with ASP.NET Core Data Protection; channel stream URLs and submitted secrets are excluded from provider-test responses and outgoing HTTP logs.
+- xUnit parser/client and provider API tests, opt-in live-provider checks, and authentication integration tests.
 
 ## Run the API
 
@@ -14,7 +16,7 @@ Signal is a self-hostable IPTV discovery platform. The implementation is startin
 dotnet run --project src/Signal.Api
 ```
 
-The API creates `data/signal.db` on first launch. Set `SIGNAL_DB_PATH` to choose another SQLite file. The `/api/v1/health` endpoint checks the database connection, and `/api/v1/installation` reads the saved installation settings.
+The API creates `data/signal.db` on first launch. Set `SIGNAL_DB_PATH` to choose another SQLite file. A sibling `<database-name>-keys` directory stores the Data Protection key ring; keep it with the database so saved provider credentials remain readable after restarts. The `/api/v1/health` endpoint checks the database connection, and `/api/v1/installation` reads the saved installation settings.
 
 ## Run the web app
 
@@ -62,7 +64,13 @@ The first account registered at `/api/v1/auth/register` becomes the administrato
 
 Use the same two environment settings before running the Docker Compose command. For unattended deployments, `SIGNAL_ADMIN_EMAIL` and `SIGNAL_ADMIN_PASSWORD` remain an optional administrator bootstrap path; keep those values in your secret manager or process environment, not in source control.
 
-## Run parser tests
+## Add an IPTV provider
+
+Open the web app and choose **Add provider**. For M3U, enter the full playlist URL. For Xtream, enter the server URL, username, and password. Choose **Test connection** to preview up to five channel names and categories; save is enabled only after a successful test. Saved credentials are encrypted in SQLite and never returned by the provider API. Do not include stream URLs in bug reports or logs.
+
+When authentication is enabled, sign in as the initial administrator to manage providers. With authentication disabled, the instance uses the local shared-workspace model.
+
+## Run parser and API tests
 
 ```powershell
 dotnet test tests/Signal.Tests
@@ -99,4 +107,4 @@ If resolution fails, verify the provider's current server/playlist host and that
 
 ## Scope
 
-This is an incremental implementation. The web client, persistence, sync workflow, and production deployment remain future slices. Provider stream URLs are returned as data only; Signal must never proxy or relay video.
+Provider sync and channel persistence are the next slice. Provider stream URLs are returned to the client only for later playback resolution; Signal must never proxy or relay video.

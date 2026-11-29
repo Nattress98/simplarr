@@ -1,6 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import './App.css'
 import './auth.css'
+import './providers.css'
+import './live.css'
 
 type Installation = {
   name: string
@@ -11,6 +13,13 @@ type Installation = {
 type ApiState = 'loading' | 'connected' | 'offline'
 type AuthScreen = 'off' | 'setup' | 'login' | 'register' | 'authenticated'
 type TokenResponse = { accessToken: string; email: string }
+type AppPage = 'home' | 'live' | 'guide'
+type Provider = { id: number; name: string; type: 'm3u' | 'xtream'; createdAtUtc: string; lastTestedAtUtc: string | null; lastSyncedAtUtc: string | null; lastChannelCount: number | null }
+type ProviderDraft = { name: string; type: 'm3u' | 'xtream'; url: string; username: string; password: string }
+type ProviderTest = { channelCount: number; channels: { name: string; category: string | null; language: string | null }[] }
+type LiveChannel = { id: number; providerId: number; providerName: string; name: string; originalName: string; logoUrl: string | null; category: string | null; language: string | null; country: string | null; channelNumber: string | null; quality: string | null; epgChannelId: string | null; isFavorite: boolean; lastSeenAtUtc: string }
+type LiveChannelPage = { items: LiveChannel[]; totalCount: number; page: number; pageSize: number; categories: string[]; languages: string[]; qualities: string[] }
+type ProviderSync = { providerId: number; channelCount: number; addedCount: number; updatedCount: number; syncedAtUtc: string }
 
 function App() {
   const [installation, setInstallation] = useState<Installation | null>(null)
@@ -23,6 +32,97 @@ function App() {
   const [authMessage, setAuthMessage] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [providerFormOpen, setProviderFormOpen] = useState(false)
+  const [editingProviderId, setEditingProviderId] = useState<number | null>(null)
+  const [providerDraft, setProviderDraft] = useState<ProviderDraft>({ name: '', type: 'm3u', url: '', username: '', password: '' })
+  const [providerTest, setProviderTest] = useState<ProviderTest | null>(null)
+  const [providerError, setProviderError] = useState('')
+  const [providerMessage, setProviderMessage] = useState('')
+  const [providerBusy, setProviderBusy] = useState(false)
+  const [appPage, setAppPage] = useState<AppPage>(() => window.location.hash === '#live' ? 'live' : window.location.hash === '#guide' ? 'guide' : 'home')
+  const [channelPage, setChannelPage] = useState<LiveChannelPage>({ items: [], totalCount: 0, page: 1, pageSize: 100, categories: [], languages: [], qualities: [] })
+  const [channelSearch, setChannelSearch] = useState('')
+  const [channelCategory, setChannelCategory] = useState('')
+  const [channelProvider, setChannelProvider] = useState('')
+  const [channelLanguage, setChannelLanguage] = useState('')
+  const [channelQuality, setChannelQuality] = useState('')
+  const [favoriteCategories, setFavoriteCategories] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('signal.favoriteCategories') ?? '[]') as string[] } catch { return [] }
+  })
+  const [channelPageNumber, setChannelPageNumber] = useState(1)
+  const [channelReloadVersion, setChannelReloadVersion] = useState(0)
+  const [channelsLoading, setChannelsLoading] = useState(false)
+  const [channelsError, setChannelsError] = useState('')
+  const [playingChannel, setPlayingChannel] = useState<LiveChannel | null>(null)
+  const [syncBusy, setSyncBusy] = useState(false)
+  const [syncMessage, setSyncMessage] = useState('')
+  const [syncError, setSyncError] = useState('')
+  const providerSectionRef = useRef<HTMLElement>(null)
+  const providerNameRef = useRef<HTMLInputElement>(null)
+  const accountEmailRef = useRef<HTMLInputElement>(null)
+  const guideFeedRef = useRef<{ key: string; items: LiveChannel[] }>({ key: '', items: [] })
+  const guideRequestedLengthRef = useRef(-1)
+
+  useEffect(() => {
+    if (apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated')) return
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+    fetch('/api/v1/providers', { headers })
+      .then(async response => { if (!response.ok) throw new Error('Could not load providers.'); return response.json() as Promise<Provider[]> })
+      .then(setProviders)
+      .catch(() => setProviders([]))
+  }, [apiState, authScreen, accessToken])
+
+  useEffect(() => {
+    if (!providerFormOpen) return
+    providerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    providerNameRef.current?.focus({ preventScroll: true })
+  }, [providerFormOpen])
+
+  useEffect(() => {
+    guideRequestedLengthRef.current = -1
+    setChannelPageNumber(1)
+  }, [appPage, channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality])
+
+  useEffect(() => {
+    if ((appPage !== 'live' && appPage !== 'guide') || apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated')) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      setChannelsLoading(true)
+      setChannelsError('')
+      const params = new URLSearchParams({ page: String(channelPageNumber), pageSize: '100' })
+      if (channelSearch.trim()) params.set('search', channelSearch.trim())
+      if (channelCategory === '__favorites') params.set('favorites', 'true')
+      else if (channelCategory) params.set('category', channelCategory)
+      if (channelProvider) params.set('providerId', channelProvider)
+      if (channelLanguage) params.set('language', channelLanguage)
+      if (channelQuality) params.set('quality', channelQuality)
+      try {
+        const response = await providerRequest(`/api/v1/channels?${params}`, { signal: controller.signal })
+        if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not load live channels.'))
+        const data = await response.json() as LiveChannelPage
+        if (appPage === 'guide') {
+          const key = channelQueryKey
+          if (guideFeedRef.current.key !== key || channelPageNumber === 1) {
+            guideFeedRef.current = { key, items: data.items }
+          } else {
+            const seen = new Set(guideFeedRef.current.items.map(item => item.id))
+            guideFeedRef.current = { key, items: [...guideFeedRef.current.items, ...data.items.filter(item => !seen.has(item.id))] }
+          }
+          setChannelPage({ ...data, items: guideFeedRef.current.items, page: channelPageNumber })
+        } else {
+          setChannelPage(data)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setChannelsError(error instanceof Error ? error.message : 'Could not load live channels.')
+      } finally {
+        if (!controller.signal.aborted) setChannelsLoading(false)
+      }
+    }, 120)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [appPage, apiState, authScreen, accessToken, channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality, channelPageNumber, channelReloadVersion])
+
+  useEffect(() => { localStorage.setItem('signal.favoriteCategories', JSON.stringify(favoriteCategories)) }, [favoriteCategories])
 
   useEffect(() => {
     let active = true
@@ -94,6 +194,228 @@ function App() {
     setAuthMessage('You have signed out.')
   }
 
+  const providerPayload = () => ({
+    name: providerDraft.name,
+    type: providerDraft.type,
+    url: providerDraft.url,
+    username: providerDraft.type === 'xtream' ? providerDraft.username : null,
+    password: providerDraft.type === 'xtream' ? providerDraft.password : null,
+  })
+
+  const updateProviderDraft = (changes: Partial<ProviderDraft>) => {
+    setProviderDraft(current => ({ ...current, ...changes }))
+    setProviderTest(null)
+    setProviderError('')
+    setProviderMessage('')
+  }
+
+  const providerRequest = async (url: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers)
+    if (init.body) headers.set('Content-Type', 'application/json')
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    return fetch(url, { ...init, headers })
+  }
+
+  const navigateHome = (event?: MouseEvent<HTMLAnchorElement>) => {
+    event?.preventDefault()
+    setAppPage('home')
+    window.history.replaceState(null, '', '#home')
+  }
+
+  const navigateLive = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setAppPage('live')
+    window.history.replaceState(null, '', '#live')
+  }
+
+  const navigateGuide = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setAppPage('guide')
+    window.history.replaceState(null, '', '#guide')
+  }
+
+  const syncProviders = async () => {
+    if (providers.length === 0) return
+    setSyncBusy(true)
+    setSyncMessage('')
+    setSyncError('')
+    const outcomes = await Promise.allSettled(providers.map(async provider => {
+      const response = await providerRequest(`/api/v1/providers/${provider.id}/sync`, { method: 'POST' })
+      if (!response.ok) throw new Error(await getErrorMessage(response, `Could not sync ${provider.name}.`))
+      return await response.json() as ProviderSync
+    }))
+    const completed = outcomes.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : [])
+    const failedCount = outcomes.length - completed.length
+    if (completed.length > 0) {
+      const completedById = new Map(completed.map(result => [result.providerId, result]))
+      setProviders(current => current.map(provider => {
+        const result = completedById.get(provider.id)
+        return result ? { ...provider, lastSyncedAtUtc: result.syncedAtUtc, lastChannelCount: result.channelCount } : provider
+      }))
+      const total = completed.reduce((sum, result) => sum + result.channelCount, 0)
+      setSyncMessage(`Synced ${total.toLocaleString()} channels from ${completed.length} provider${completed.length === 1 ? '' : 's'}.`)
+      setChannelPageNumber(1)
+      setChannelReloadVersion(version => version + 1)
+    }
+    if (failedCount > 0) setSyncError(`${failedCount} provider${failedCount === 1 ? '' : 's'} could not be synced. Check its connection from Home.`)
+    setSyncBusy(false)
+  }
+
+  const clearChannelFilters = () => {
+    setChannelSearch('')
+    setChannelCategory('')
+    setChannelProvider('')
+    setChannelLanguage('')
+    setChannelQuality('')
+    setChannelPageNumber(1)
+  }
+
+  const playChannel = (channel: LiveChannel) => {
+    setPlayingChannel(channel)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const openGuide = (channel: LiveChannel) => {
+    setChannelSearch(channel.name)
+    setChannelPageNumber(1)
+    setAppPage('guide')
+    window.history.replaceState(null, '', '#guide')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const channelQueryKey = [channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality].join('\u0000')
+
+  const loadMoreGuideChannels = () => {
+    if (appPage !== 'guide' || channelsLoading) return
+    if (channelPage.items.length >= channelPage.totalCount) return
+    if (guideRequestedLengthRef.current === channelPage.items.length) return
+    guideRequestedLengthRef.current = channelPage.items.length
+    setChannelPageNumber(channelPageNumber + 1)
+  }
+
+  const toggleFavoriteCategory = (category: string) => {
+    setFavoriteCategories(current => current.includes(category) ? current.filter(item => item !== category) : [...current, category])
+  }
+
+  const toggleFavoriteChannel = async (channel: LiveChannel) => {
+    const response = await providerRequest(`/api/v1/channels/${channel.id}/favorite`, {
+      method: 'PUT', body: JSON.stringify({ isFavorite: !channel.isFavorite }),
+    })
+    if (!response.ok) {
+      setChannelsError(await getErrorMessage(response, 'Could not update this favorite.'))
+      return
+    }
+    const result = await response.json() as { isFavorite: boolean }
+    setChannelPage(current => ({ ...current, items: current.items.map(item => item.id === channel.id ? { ...item, isFavorite: result.isFavorite } : item) }))
+    if (channelCategory === '__favorites' && !result.isFavorite) setChannelReloadVersion(version => version + 1)
+  }
+
+  const testProvider = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setProviderBusy(true)
+    setProviderError('')
+    setProviderMessage('')
+    setProviderTest(null)
+    try {
+      const response = await providerRequest('/api/v1/providers/test', { method: 'POST', body: JSON.stringify(providerPayload()) })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not connect to this provider.'))
+      const result = await response.json() as ProviderTest
+      setProviderTest(result)
+      setProviderMessage(`Connection successful. Found ${result.channelCount} live channels.`)
+    } catch (error) {
+      setProviderError(error instanceof Error ? error.message : 'Could not connect to this provider.')
+    } finally {
+      setProviderBusy(false)
+    }
+  }
+
+  const saveProvider = async () => {
+    setProviderBusy(true)
+    setProviderError('')
+    try {
+      const url = editingProviderId ? `/api/v1/providers/${editingProviderId}` : '/api/v1/providers'
+      const response = await providerRequest(url, { method: editingProviderId ? 'PUT' : 'POST', body: JSON.stringify(providerPayload()) })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not save this provider.'))
+      const saved = await response.json() as Provider
+      setProviders(current => editingProviderId ? current.map(provider => provider.id === saved.id ? saved : provider) : [...current, saved].sort((a, b) => a.name.localeCompare(b.name)))
+      setProviderDraft({ name: '', type: 'm3u', url: '', username: '', password: '' })
+      setProviderTest(null)
+      setEditingProviderId(null)
+      setProviderFormOpen(false)
+      setProviderMessage('Provider saved. Credentials are encrypted on this installation.')
+    } catch (error) {
+      setProviderError(error instanceof Error ? error.message : 'Could not save this provider.')
+    } finally {
+      setProviderBusy(false)
+    }
+  }
+
+  const testSavedProvider = async (provider: Provider) => {
+    setProviderError('')
+    setProviderMessage('')
+    setProviderBusy(true)
+    try {
+      const response = await providerRequest(`/api/v1/providers/${provider.id}/test`, { method: 'POST' })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Provider test failed.'))
+      const result = await response.json() as ProviderTest
+      setProviders(current => current.map(item => item.id === provider.id ? { ...item, lastTestedAtUtc: new Date().toISOString(), lastChannelCount: result.channelCount } : item))
+      setProviderMessage(`${provider.name}: connection successful, ${result.channelCount} live channels found.`)
+    } catch (error) {
+      setProviderError(error instanceof Error ? error.message : 'Provider test failed.')
+    } finally {
+      setProviderBusy(false)
+    }
+  }
+
+  const deleteProvider = async (provider: Provider) => {
+    const response = await providerRequest(`/api/v1/providers/${provider.id}`, { method: 'DELETE' })
+    if (response.ok) setProviders(current => current.filter(item => item.id !== provider.id))
+    else setProviderError(await getErrorMessage(response, 'Could not remove this provider.'))
+  }
+
+  const editProvider = (provider: Provider) => {
+    setEditingProviderId(provider.id)
+    setProviderDraft({ name: provider.name, type: provider.type, url: '', username: '', password: '' })
+    setProviderTest(null)
+    setProviderError('')
+    setProviderFormOpen(true)
+  }
+
+  const openSetup = () => {
+    if (authScreen === 'setup' || authScreen === 'login' || authScreen === 'register') {
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (!providerFormOpen) {
+      setProviderDraft({ name: '', type: 'm3u', url: '', username: '', password: '' })
+      setEditingProviderId(null)
+      setProviderError('')
+      setProviderMessage('')
+      setProviderTest(null)
+      setProviderFormOpen(true)
+    } else {
+      providerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      providerNameRef.current?.focus({ preventScroll: true })
+    }
+  }
+
+  const closeProviderForm = () => {
+    setProviderFormOpen(false)
+    setEditingProviderId(null)
+    setProviderError('')
+    setProviderTest(null)
+  }
+
   const authForm = authScreen === 'setup' || authScreen === 'register'
   const isSetup = authScreen === 'setup'
 
@@ -101,15 +423,17 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="/" aria-label="Signal home"><span className="brand-mark">S</span><span>SIGNAL</span></a>
-        <nav aria-label="Main navigation"><a className="active" href="#home">Home</a><a href="#sports">Sports</a><a href="#live">Live TV</a><a href="#guide">Guide</a></nav>
+        <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a href="#sports">Sports</a><a className={appPage === 'live' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a><a className={appPage === 'guide' ? 'active' : ''} href="#guide" onClick={navigateGuide}>Guide</a></nav>
         <div className="profile" aria-label="Local installation">{installation?.name ?? 'Local'}</div>
       </header>
-      <section className="hero" id="home">
+      {appPage === 'home' && <><section className="hero" id="home">
         <div className="hero-copy">
           <p className="eyebrow"><span className="live-dot" /> YOUR IPTV, IN FOCUS</p>
           <h1>Find the game.<br /><span>Choose your view.</span></h1>
           <p className="intro">Bring your channels together and find every broadcast for the fixtures you follow.</p>
-          <a className="primary-button" href="#providers">{authScreen === 'setup' ? 'Create your admin account' : 'Set up a provider'} <span aria-hidden="true">→</span></a>
+          <button className="primary-button hero-cta" type="button" onClick={openSetup}>
+            {authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
+          </button>
         </div>
         <div className="match-panel" aria-label="Sports discovery preview">
           <div className="panel-top"><span className="live-label"><i /> LIVE NOW</span><span className="panel-date">TONIGHT · 20:00</span></div>
@@ -118,30 +442,78 @@ function App() {
         </div>
         <div className="hero-glow" />
       </section>
-      <section className="connection" id="providers">
-        {authScreen === 'off' && <>
-          <div className="section-heading"><div><p className="eyebrow">YOUR INSTALLATION</p><h2>Ready when you are</h2></div><span className={`api-status ${apiState}`}><i />{apiState === 'connected' ? 'API connected' : apiState === 'loading' ? 'Connecting…' : 'API unavailable'}</span></div>
-          <div className="setup-card"><div className="setup-icon">＋</div><div className="setup-copy"><h3>Connect an IPTV provider</h3><p>Add an M3U playlist or Xtream account to start building your channel library.</p></div><button type="button" className="secondary-button" disabled>Add provider <span aria-hidden="true">→</span></button></div>
-        </>}
-        {authScreen !== 'off' && <div className="auth-card">
-          <div className="auth-heading"><p className="eyebrow">{isSetup ? 'FIRST-RUN SETUP' : authScreen === 'authenticated' ? 'SIGNED IN' : 'LOCAL ACCOUNT'}</p><h2>{isSetup ? 'Create your administrator account' : authScreen === 'authenticated' ? `Welcome, ${signedInAs}` : authForm ? 'Create an account' : 'Sign in to Signal'}</h2><p>{isSetup ? 'The first account becomes the administrator. Public sign-up closes after setup.' : authScreen === 'authenticated' ? 'Your account is ready. You can now add an IPTV provider.' : authForm ? 'Your account is stored on this Signal installation.' : 'Sign in to continue to your private installation.'}</p></div>
+      <section className="connection" id="providers" ref={providerSectionRef}>
+        {(authScreen === 'off' || authScreen === 'authenticated') && <div className="provider-section-heading">
+          <div><p className="eyebrow">YOUR INSTALLATION</p><h2>Your TV providers</h2><p className="provider-section-description">Connect an M3U playlist or Xtream account to bring your channels into Signal.</p></div>
+          <div className="provider-heading-actions"><span className={`api-status ${apiState}`}><i />{apiState === 'connected' ? 'API connected' : apiState === 'loading' ? 'Connecting…' : 'API unavailable'}</span><button className={providerFormOpen ? 'provider-cancel-button' : 'provider-add-button'} type="button" onClick={providerFormOpen ? closeProviderForm : openSetup}>{providerFormOpen ? 'Cancel' : 'Add provider'}</button></div>
+        </div>}
+        {authScreen !== 'off' && authScreen !== 'authenticated' && <div className="auth-card">
+          <div className="auth-heading"><p className="eyebrow">{isSetup ? 'FIRST-RUN SETUP' : 'LOCAL ACCOUNT'}</p><h2>{isSetup ? 'Create your administrator account' : authForm ? 'Create an account' : 'Sign in to Signal'}</h2><p>{isSetup ? 'The first account becomes the administrator. Public sign-up closes after setup.' : authForm ? 'Your account is stored on this Signal installation.' : 'Sign in to continue to your private installation.'}</p></div>
           {authForm && <form className="auth-form" onSubmit={register}>
-            <label>Email<input autoComplete="email" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
+            <label>Email<input ref={accountEmailRef} id="account-email" autoComplete="email" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
             <label>Password<input autoComplete="new-password" type="password" required minLength={12} value={password} onChange={event => setPassword(event.target.value)} /><small>12+ characters with uppercase, lowercase, number, and symbol.</small></label>
             <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Creating…' : isSetup ? 'Create admin account' : 'Create account'} <span aria-hidden="true">→</span></button>
           </form>}
           {authScreen === 'login' && <form className="auth-form" onSubmit={login}>
-            <label>Email<input autoComplete="username" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
+            <label>Email<input ref={accountEmailRef} id="account-email" autoComplete="username" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
             <label>Password<input autoComplete="current-password" type="password" required value={password} onChange={event => setPassword(event.target.value)} /></label>
             <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Signing in…' : 'Sign in'} <span aria-hidden="true">→</span></button>
           </form>}
-          {authScreen === 'authenticated' && <button type="button" className="secondary-button auth-logout" onClick={() => void logout()}>Sign out</button>}
           {authError && <p className="auth-error" role="alert">{authError}</p>}
           {authMessage && <p className="auth-message" role="status">{authMessage}</p>}
           {!isSetup && authScreen === 'login' && installation?.localRegistrationEnabled && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthScreen('register') }}>Create a local account</button>}
           {authForm && !isSetup && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthScreen('login') }}>Back to sign in</button>}
         </div>}
-      </section>
+        {(authScreen === 'off' || authScreen === 'authenticated') && <div className="provider-workspace">
+          {authScreen === 'authenticated' && <div className="provider-session"><span>Signed in as {signedInAs}</span><button type="button" className="text-button" onClick={() => void logout()}>Sign out</button></div>}
+          {providers.map(provider => <article className="provider-row" key={provider.id}>
+            <span className="provider-type">{provider.type.toUpperCase()}</span><div className="provider-details"><strong>{provider.name}</strong><small>{provider.lastTestedAtUtc ? `${provider.lastChannelCount ?? 0} channels · tested ${new Date(provider.lastTestedAtUtc).toLocaleString()}` : 'Not tested yet'}</small></div>
+            <button type="button" className="text-button" disabled={providerBusy} onClick={() => void testSavedProvider(provider)}>Test</button>
+            <button type="button" className="text-button" onClick={() => editProvider(provider)}>Edit</button>
+            <button type="button" className="text-button remove-provider" onClick={() => void deleteProvider(provider)}>Remove</button>
+          </article>)}
+          {!providerFormOpen && providers.length === 0 && <div className="provider-empty-state"><strong>No providers connected</strong><span>Choose “Add provider” to test a playlist or Xtream account.</span></div>}
+          {providerFormOpen && <form className="provider-form" onSubmit={testProvider}>
+            <div className="provider-form-heading"><div><p className="eyebrow">{editingProviderId ? 'EDIT PROVIDER' : 'NEW PROVIDER'}</p><h3>{editingProviderId ? 'Update connection' : 'Connect your IPTV'}</h3></div></div>
+            <div className="provider-fields">
+              <label>Provider name<input ref={providerNameRef} required maxLength={100} value={providerDraft.name} onChange={event => updateProviderDraft({ name: event.target.value })} placeholder="Living room IPTV" /></label>
+              <fieldset className="provider-type-field"><legend>Connection type</legend><div className="provider-type-options"><button type="button" className={providerDraft.type === 'm3u' ? 'selected' : ''} aria-pressed={providerDraft.type === 'm3u'} onClick={() => updateProviderDraft({ type: 'm3u', url: '', username: '', password: '' })}>M3U playlist</button><button type="button" className={providerDraft.type === 'xtream' ? 'selected' : ''} aria-pressed={providerDraft.type === 'xtream'} onClick={() => updateProviderDraft({ type: 'xtream', url: '', username: '', password: '' })}>Xtream</button></div></fieldset>
+              <label className="provider-url-field">{providerDraft.type === 'm3u' ? 'Playlist URL' : 'Server URL'}<input required type="url" value={providerDraft.url} onChange={event => updateProviderDraft({ url: event.target.value })} placeholder={providerDraft.type === 'm3u' ? 'https://provider.example/playlist.m3u' : 'https://provider.example:8443'} /></label>
+              {providerDraft.type === 'xtream' && <><label>Username<input required autoComplete="username" value={providerDraft.username} onChange={event => updateProviderDraft({ username: event.target.value })} /></label><label>Password<input required autoComplete="new-password" type="password" value={providerDraft.password} onChange={event => updateProviderDraft({ password: event.target.value })} /></label></>}
+            </div>
+            {editingProviderId && <small className="credential-note">Enter the full connection details again. Saved credentials are never shown.</small>}
+            <div className="provider-actions"><button className="secondary-button" type="submit" disabled={providerBusy}>{providerBusy ? 'Testing…' : 'Test connection'}</button><button className="primary-button" type="button" disabled={providerBusy || !providerTest} onClick={() => void saveProvider()}>{providerBusy ? 'Saving…' : editingProviderId ? 'Save changes' : 'Save provider'}</button></div>
+            {providerTest && <div className="provider-preview"><strong>{providerTest.channelCount} live channels found</strong><ul>{providerTest.channels.slice(0, 5).map((channel, index) => <li key={`${channel.name}-${index}`}><span>{channel.name}</span><small>{channel.category ?? 'Uncategorised'}</small></li>)}</ul></div>}
+            {providerError && <p className="auth-error" role="alert">{providerError}</p>}
+            {providerMessage && !providerTest && <p className="auth-message" role="status">{providerMessage}</p>}
+          </form>}
+          {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
+        </div>}
+      </section></>}
+      {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-labelledby="live-heading">
+        <header className="live-page-heading">
+          <div><p className="eyebrow">{appPage === 'guide' ? 'CHANNEL GUIDE' : 'CHANNEL LIBRARY'}</p><h1 id="live-heading">{appPage === 'guide' ? 'Guide' : 'Live TV'}</h1><p>{channelPage.totalCount.toLocaleString()} channels from your providers</p></div>
+          {appPage === 'live' && <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy || providers.length === 0}>{syncBusy ? 'Syncing channels…' : 'Sync channels'} <span aria-hidden="true">↻</span></button>}
+        </header>
+        {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
+        <div className="live-filters" aria-label="Filter channels">
+          <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
+          <SmartDropdown label="Category" value={channelCategory} placeholder="All categories" options={[{ value: '__favorites', label: '★ Favourites' }, ...[...channelPage.categories].sort((a, b) => Number(favoriteCategories.includes(b)) - Number(favoriteCategories.includes(a)) || a.localeCompare(b)).map(value => ({ value, label: value }))]} favoriteValues={favoriteCategories} onToggleFavorite={toggleFavoriteCategory} onChange={value => { setChannelCategory(value); setChannelPageNumber(1) }} />
+          <SmartDropdown label="Provider" value={channelProvider} placeholder="All providers" options={providers.map(item => ({ value: String(item.id), label: item.name }))} onChange={value => { setChannelProvider(value); setChannelPageNumber(1) }} />
+          <SmartDropdown label="Language" value={channelLanguage} placeholder="All languages" options={channelPage.languages.map(value => ({ value, label: value }))} onChange={value => { setChannelLanguage(value); setChannelPageNumber(1) }} />
+          <SmartDropdown label="Quality" value={channelQuality} placeholder="Any quality" options={channelPage.qualities.map(value => ({ value, label: value }))} onChange={value => { setChannelQuality(value); setChannelPageNumber(1) }} />
+          <button type="button" className="clear-filters" onClick={clearChannelFilters} disabled={!channelSearch && !channelCategory && !channelProvider && !channelLanguage && !channelQuality}>Clear filters</button>
+        </div>
+        {syncMessage && <p className="live-notice" role="status">{syncMessage}</p>}{syncError && <p className="live-error" role="alert">{syncError}</p>}{channelsError && <p className="live-error" role="alert">{channelsError}</p>}
+        {channelsLoading && channelPage.items.length === 0 && <p className="live-loading" role="status">Loading channels…</p>}
+        {!channelsLoading && channelPage.totalCount === 0 && <div className="live-empty"><strong>{providers.length ? 'No channels synced yet' : 'Connect a provider to get started'}</strong><p>{providers.length ? 'Sync your provider to load its channel list.' : 'Add an M3U playlist or Xtream account to build your channel library.'}</p>{providers.length ? <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button> : <button type="button" className="secondary-button" onClick={() => navigateHome()}>Go to setup</button>}</div>}
+        {channelPage.items.length > 0 && <>
+          {appPage === 'guide'
+            ? <ProgrammeGuideGrid key={accessToken} channels={channelPage.items} accessToken={accessToken} resetKey={channelQueryKey} hasMore={channelPage.items.length < channelPage.totalCount} loadingMore={channelsLoading} onLoadMore={loadMoreGuideChannels} onPlay={playChannel} />
+            : <VirtualChannelGrid channels={channelPage.items} onToggleFavorite={channel => void toggleFavoriteChannel(channel)} onPlay={playChannel} onGuide={openGuide} />}
+          {appPage === 'live' && channelPage.totalCount > channelPage.pageSize && <NumberedPagination page={channelPage.page} pageCount={Math.ceil(channelPage.totalCount / channelPage.pageSize)} totalCount={channelPage.totalCount} pageSize={channelPage.pageSize} onChange={setChannelPageNumber} />}
+        </>}
+      </section>}
       <footer><span>Signal · Self-hosted IPTV discovery</span><span>{installation?.authenticationEnabled ? 'Authentication enabled' : 'Private local installation'}</span></footer>
     </main>
   )
@@ -150,6 +522,367 @@ function App() {
 async function getErrorMessage(response: Response, fallback: string) {
   const body = await response.json().catch(() => null) as { error?: string; title?: string } | null
   return body?.error ?? body?.title ?? fallback
+}
+
+type SmartOption = { value: string; label: string }
+function SmartDropdown({
+  label, value, placeholder, options, onChange, favoriteValues = [], onToggleFavorite,
+}: {
+  label: string; value: string; placeholder: string; options: SmartOption[]; onChange: (value: string) => void;
+  favoriteValues?: string[]; onToggleFavorite?: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [optionsScrollTop, setOptionsScrollTop] = useState(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false) }
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key) }
+  }, [open])
+  const selected = options.find(option => option.value === value)
+  const visible = options.filter(option => matchesSearch(option.label, query))
+  const listedOptions = query === '' ? [{ value: '', label: placeholder }, ...visible] : visible
+  const optionHeight = 36
+  const firstOption = Math.max(0, Math.floor(optionsScrollTop / optionHeight) - 1)
+  const lastOption = Math.min(listedOptions.length, Math.ceil((optionsScrollTop + 278) / optionHeight) + 1)
+  return <div className="smart-dropdown" ref={rootRef}>
+    <span className="smart-label">{label}</span>
+    <button type="button" className="smart-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(current => !current); setQuery('') }}>
+      <span>{selected?.label ?? placeholder}</span><span className="smart-chevron" aria-hidden="true">⌄</span>
+    </button>
+    {open && <div className="smart-menu">
+      <input autoFocus type="search" className="smart-search" aria-label={`Search ${label.toLowerCase()} options`} placeholder={`Find ${label.toLowerCase()}…`} value={query} onChange={event => { setQuery(event.target.value); setOptionsScrollTop(0) }} />
+      <div className="smart-options" role="listbox" aria-label={label} onScroll={event => setOptionsScrollTop(event.currentTarget.scrollTop)}>
+        {listedOptions.length > 0 ? <div className="smart-options-space" style={{ height: listedOptions.length * optionHeight }}>
+          {listedOptions.slice(firstOption, lastOption).map((option, index) => <div className="smart-option-row" key={option.value} style={{ top: (firstOption + index) * optionHeight }}>
+            <button type="button" role="option" aria-selected={value === option.value} onClick={() => { onChange(option.value); setOpen(false) }}>{option.label}</button>
+            {onToggleFavorite && option.value !== '' && option.value !== '__favorites' && <button type="button" className={`option-star ${favoriteValues.includes(option.value) ? 'selected' : ''}`} aria-label={`${favoriteValues.includes(option.value) ? 'Unfavorite' : 'Favorite'} category ${option.label}`} aria-pressed={favoriteValues.includes(option.value)} onClick={() => onToggleFavorite(option.value)}>{favoriteValues.includes(option.value) ? '★' : '☆'}</button>}
+          </div>)}
+        </div> : <p className="smart-no-options">No matching options</p>}
+      </div>
+    </div>}
+  </div>
+}
+
+function matchesSearch(text: string, query: string) {
+  const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/ı/g, 'i').replace(/ß/g, 's').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const terms = normalize(query).split(/\s+/).filter(Boolean)
+  const candidate = normalize(text)
+  return terms.every(term => candidate.includes(term))
+}
+
+function NumberedPagination({ page, pageCount, totalCount, pageSize, onChange }: { page: number; pageCount: number; totalCount: number; pageSize: number; onChange: (page: number) => void }) {
+  const pages = Array.from(new Set([1, pageCount, page - 2, page - 1, page, page + 1, page + 2].filter(value => value >= 1 && value <= pageCount))).sort((a, b) => a - b)
+  return <nav className="channel-pagination" aria-label="Channel pages">
+    <span>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, totalCount)} of {totalCount}</span>
+    <div className="page-buttons"><button type="button" className="page-step" disabled={page <= 1} onClick={() => onChange(page - 1)}>Previous</button>
+      {pages.map((value, index) => <Fragment key={value}>{index > 0 && value - pages[index - 1] > 1 && <span className="page-ellipsis">…</span>}<button type="button" className={`page-number ${value === page ? 'selected' : ''}`} aria-current={value === page ? 'page' : undefined} onClick={() => onChange(value)}>{value}</button></Fragment>)}
+      <button type="button" className="page-step" disabled={page >= pageCount} onClick={() => onChange(page + 1)}>Next</button></div>
+  </nav>
+}
+
+function VirtualChannelGrid({ channels, onToggleFavorite, onPlay, onGuide }: { channels: LiveChannel[]; onToggleFavorite: (channel: LiveChannel) => void; onPlay: (channel: LiveChannel) => void; onGuide: (channel: LiveChannel) => void }) {
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(560)
+  const columns = 1
+  useEffect(() => {
+    setScrollTop(0)
+    if (viewportRef.current) viewportRef.current.scrollTop = 0
+  }, [channels])
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    const resize = () => {
+      setViewportHeight(element.clientHeight)
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const rowHeight = 72
+  const rowCount = Math.ceil(channels.length / columns)
+  const firstRow = Math.max(0, Math.floor(scrollTop / rowHeight) - 1)
+  const lastRow = Math.min(rowCount, Math.ceil((scrollTop + viewportHeight) / rowHeight) + 1)
+  const rows = Array.from({ length: Math.max(0, lastRow - firstRow) }, (_, index) => firstRow + index)
+  return <div className="channel-viewport" ref={viewportRef} onScroll={event => setScrollTop(event.currentTarget.scrollTop)} aria-label="Channel results">
+    <div className="channel-virtual-space" style={{ height: rowCount * rowHeight }}>
+      {rows.map(row => <div className="channel-virtual-row" key={row} style={{ top: row * rowHeight, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {channels.slice(row * columns, (row + 1) * columns).map(channel => <article className="channel-card" key={channel.id}>
+          <button type="button" className={`channel-favorite ${channel.isFavorite ? 'selected' : ''}`} aria-label={`${channel.isFavorite ? 'Remove' : 'Add'} ${channel.name} ${channel.isFavorite ? 'from' : 'to'} favourites`} aria-pressed={channel.isFavorite} onClick={() => onToggleFavorite(channel)}>{channel.isFavorite ? '★' : '☆'}</button>
+          <div className="channel-main"><div className="channel-logo">{channel.logoUrl ? <img src={channel.logoUrl} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = 'none' }} /> : <span>{channel.name.trim().charAt(0).toUpperCase() || 'TV'}</span>}</div><div className="channel-info"><small>{channel.channelNumber || channel.category || 'LIVE CHANNEL'}</small><h2>{channel.name}</h2><span>{channel.providerName}</span></div></div>
+          <div className="channel-tags">{channel.category && <span>{channel.category}</span>}{channel.quality && <span>{channel.quality}</span>}{channel.language && <span>{channel.language}</span>}</div>
+          <div className="channel-actions"><button type="button" className="channel-guide" onClick={() => onGuide(channel)} aria-label={`View guide for ${channel.name}`}>Guide</button><button type="button" className="channel-play" onClick={() => onPlay(channel)} aria-label={`Play ${channel.name}`}><span aria-hidden="true">▶</span> Play</button></div>
+        </article>)}
+      </div>)}
+    </div>
+  </div>
+}
+
+function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose: () => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const playerRef = useRef<HTMLElement>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [theatre, setTheatre] = useState(false)
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement === playerRef.current) void document.exitFullscreen()
+    else void playerRef.current?.requestFullscreen()
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const videoElement = videoRef.current
+    let hls: import('hls.js').default | undefined
+    let transportStream: ReturnType<typeof import('mpegts.js').default.createPlayer> | undefined
+    const play = async () => {
+      try {
+        const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+        const response = await fetch(`/api/v1/channels/${channel.id}/play`, { headers, signal: controller.signal, cache: 'no-store' })
+        if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not resolve this stream.'))
+        const source = await response.json() as { url: string; isHls: boolean; isTransportStream: boolean }
+        if (!active) return
+        const video = videoElement
+        if (!video) return
+
+        if (source.isHls) {
+          const { default: Hls } = await import('hls.js/light')
+          if (!active) return
+          if (Hls.isSupported()) {
+            const player = new Hls({ liveSyncDurationCount: 3 })
+            hls = player
+            player.on(Hls.Events.ERROR, (_event, data) => {
+              if (data.fatal && active) {
+                const message = data.type === Hls.ErrorTypes.NETWORK_ERROR
+                  ? 'The browser could not load the provider playlist or segments. The provider may block browser CORS requests.'
+                  : data.type === Hls.ErrorTypes.MEDIA_ERROR
+                    ? 'The browser received the stream but could not decode its media format.'
+                    : 'The provider could not play this stream in the browser.'
+                setError(current => current || message)
+              }
+            })
+            player.on(Hls.Events.MANIFEST_PARSED, () => {
+              void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
+            })
+            player.loadSource(source.url)
+            player.attachMedia(video)
+          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = source.url
+            void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
+          } else {
+            throw new Error('This browser cannot play HLS streams.')
+          }
+        } else if (source.isTransportStream) {
+          const { default: mpegts } = await import('mpegts.js')
+          if (!active) return
+          if (!mpegts.isSupported()) throw new Error('This browser cannot play MPEG-TS streams.')
+          const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, { enableWorker: true, liveBufferLatencyChasing: true })
+          transportStream = player
+          player.on(mpegts.Events.ERROR, (type: string) => {
+            if (active) setError(current => current || (type === mpegts.ErrorTypes.NETWORK_ERROR
+              ? 'The provider rejected the stream or blocked browser access.'
+              : 'The browser could not decode this provider stream.'))
+          })
+          player.attachMediaElement(video)
+          player.load()
+          void Promise.resolve(player.play()).catch(() => setError('Press play in the video controls to start this stream.'))
+        } else {
+          video.src = source.url
+          void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
+        }
+        setLoading(false)
+      } catch (playError) {
+        if (active && !controller.signal.aborted) {
+          setLoading(false)
+          setError(playError instanceof Error ? playError.message : 'Could not start this stream.')
+        }
+      }
+    }
+    void play()
+    return () => {
+      active = false
+      controller.abort()
+      hls?.destroy()
+      transportStream?.destroy()
+      if (videoElement) {
+        videoElement.pause()
+        videoElement.removeAttribute('src')
+        videoElement.load()
+      }
+    }
+  }, [channel.id, accessToken])
+
+  return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''}`} aria-labelledby="player-title">
+      <div className="player-screen"><video ref={videoRef} controls autoPlay playsInline aria-label={channel.name} onError={() => setError(current => current || 'The provider stream could not be played in this browser.')} />{loading && <div className="player-loading" role="status">Connecting to provider…</div>}</div>
+      <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className={theatre ? 'active' : ''} aria-pressed={theatre} onClick={() => setTheatre(value => !value)}>Theatre mode</button><button type="button" onClick={toggleFullscreen}>Fullscreen</button><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>
+      {error && <p className="player-error" role="alert">{error}</p>}
+      <ProgrammeList channel={channel} accessToken={accessToken} />
+    </section>
+}
+
+type EpgProgram = { channelId: string; title: string; description: string | null; startUtc: string; stopUtc: string; isNow: boolean }
+
+function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose?: () => void }) {
+  const [programs, setPrograms] = useState<EpgProgram[]>([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    const controller = new AbortController()
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+    fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal, cache: 'no-store' })
+      .then(async response => { if (!response.ok) throw new Error(await getErrorMessage(response, 'Guide unavailable')); return response.json() as Promise<EpgProgram[]> })
+      .then(data => { setPrograms(data); setLoading(false) })
+      .catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : 'Guide unavailable'); setLoading(false) } })
+    return () => controller.abort()
+  }, [channel.id, accessToken])
+  return <section className="programme-list" aria-label={`Programmes for ${channel.name}`}>
+    <header className="programme-list-heading">
+      <div><p className="eyebrow">NOW &amp; NEXT</p><h2>{channel.name}</h2></div>
+      {onClose && <button type="button" className="programme-list-close" onClick={onClose} aria-label="Close guide">×</button>}
+    </header>
+    {loading && <p className="programme-list-status" role="status">Loading guide…</p>}
+    {!loading && error && <p className="programme-list-status">{error}</p>}
+    {!loading && !error && programs.length === 0 && <p className="programme-list-status">No guide data from provider.</p>}
+    {!loading && !error && programs.length > 0 && <ol className="programme-list-items">
+      {programs.map(program => <li key={`${program.startUtc}-${program.title}`} className={program.isNow ? 'current' : ''}>
+        <time dateTime={program.startUtc}>{new Date(program.startUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – {new Date(program.stopUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+        <div><strong>{program.title}</strong>{program.description && <p>{program.description}</p>}</div>
+        {program.isNow && <span>ON NOW</span>}
+      </li>)}
+    </ol>}
+  </section>
+}
+
+const EPG_CHANNEL_WIDTH = 240
+const EPG_ROW_HEIGHT = 92
+const EPG_RULER_HEIGHT = 50
+const EPG_TICK_MINUTES = 30
+const EPG_TICK_WIDTH = 88
+const EPG_TICK_COUNT = 48
+const EPG_TIMELINE_WIDTH = EPG_TICK_COUNT * EPG_TICK_WIDTH
+
+function ProgrammeGuideGrid({ channels, accessToken, resetKey, hasMore, loadingMore, onLoadMore, onPlay }: {
+  channels: LiveChannel[]; accessToken: string; resetKey: string; hasMore: boolean; loadingMore: boolean; onLoadMore: () => void; onPlay: (channel: LiveChannel) => void
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const cacheRef = useRef(new Map<number, EpgProgram[]>())
+  const centeredRef = useRef(false)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [scrollLeft, setScrollLeft] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(560)
+  const [clockMs, setClockMs] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockMs(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element) return
+    const resize = () => setViewportHeight(element.clientHeight)
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    setScrollTop(0)
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [resetKey])
+  const now = new Date(clockMs)
+  const start = new Date(now)
+  start.setMinutes(now.getMinutes() < 30 ? 0 : 30, 0, 0)
+  const timelineStartMs = start.getTime() - 60 * 60 * 1000
+  const timelineEndMs = timelineStartMs + EPG_TICK_COUNT * EPG_TICK_MINUTES * 60 * 1000
+  const ticks = Array.from({ length: EPG_TICK_COUNT }, (_, index) => new Date(timelineStartMs + index * EPG_TICK_MINUTES * 60 * 1000))
+  const nowOffset = (now.getTime() - timelineStartMs) / (EPG_TICK_MINUTES * 60 * 1000) * EPG_TICK_WIDTH
+  useEffect(() => {
+    const element = scrollRef.current
+    if (centeredRef.current || !element) return
+    centeredRef.current = true
+    element.scrollLeft = Math.max(0, EPG_CHANNEL_WIDTH + nowOffset - element.clientWidth * 0.3)
+  }, [nowOffset])
+  const rowsScrollTop = Math.max(0, scrollTop - EPG_RULER_HEIGHT)
+  const firstRow = Math.max(0, Math.floor(rowsScrollTop / EPG_ROW_HEIGHT) - 2)
+  const lastRow = Math.min(channels.length, Math.ceil((rowsScrollTop + viewportHeight) / EPG_ROW_HEIGHT) + 2)
+  const visibleRows = Array.from({ length: Math.max(0, lastRow - firstRow) }, (_, index) => firstRow + index)
+  useEffect(() => {
+    if (!hasMore || channels.length === 0) return
+    if (scrollTop + viewportHeight >= channels.length * EPG_ROW_HEIGHT - 900) onLoadMore()
+  }, [scrollTop, viewportHeight, channels.length, hasMore, onLoadMore])
+  return <section className="epg-guide" aria-label="Programme guide">
+    <div className="epg-scroll" ref={scrollRef} onScroll={event => { setScrollTop(event.currentTarget.scrollTop); setScrollLeft(event.currentTarget.scrollLeft) }}>
+      <div className="epg-board" style={{ width: EPG_CHANNEL_WIDTH + EPG_TIMELINE_WIDTH }}>
+        <div className="epg-ruler" style={{ height: EPG_RULER_HEIGHT }}>
+          <div className="epg-channel-heading" style={{ width: EPG_CHANNEL_WIDTH }}><span>CHANNEL</span></div>
+          <div className="epg-times" style={{ width: EPG_TIMELINE_WIDTH }}>
+            {ticks.map((time, index) => <time key={time.toISOString()} style={{ left: index * EPG_TICK_WIDTH }}>{time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>)}
+          </div>
+        </div>
+        <div className="epg-rows" style={{ height: channels.length * EPG_ROW_HEIGHT }}>
+          {visibleRows.map(index => {
+            const channel = channels[index]
+            return <EpgScheduleRow key={channel.id} channel={channel} accessToken={accessToken} cache={cacheRef.current} timelineStartMs={timelineStartMs} timelineEndMs={timelineEndMs} now={now} top={index * EPG_ROW_HEIGHT} scrollLeft={scrollLeft} onPlay={() => onPlay(channel)} />
+          })}
+        </div>
+        {loadingMore && <div className="epg-more" style={{ left: EPG_CHANNEL_WIDTH }}>Loading more channels…</div>}
+        <span className="epg-now-marker" style={{ left: EPG_CHANNEL_WIDTH + nowOffset, top: EPG_RULER_HEIGHT, height: channels.length * EPG_ROW_HEIGHT }} />
+      </div>
+    </div>
+  </section>
+}
+
+function EpgScheduleRow({ channel, accessToken, cache, timelineStartMs, timelineEndMs, now, top, scrollLeft, onPlay }: {
+  channel: LiveChannel; accessToken: string; cache: Map<number, EpgProgram[]>; timelineStartMs: number; timelineEndMs: number; now: Date; top: number; scrollLeft: number; onPlay: () => void
+}) {
+  const [programs, setPrograms] = useState<EpgProgram[]>(() => cache.get(channel.id) ?? [])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(() => !cache.has(channel.id))
+  useEffect(() => {
+    const cached = cache.get(channel.id)
+    if (cached) {
+      setPrograms(cached)
+      setLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+    fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal, cache: 'no-store' })
+      .then(async response => { if (!response.ok) throw new Error(await getErrorMessage(response, 'Guide unavailable')); return response.json() as Promise<EpgProgram[]> })
+      .then(data => { cache.set(channel.id, data); setPrograms(data); setLoading(false) })
+      .catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : 'Guide unavailable'); setLoading(false) } })
+    return () => controller.abort()
+  }, [channel.id, accessToken, cache])
+  const visiblePrograms = programs.filter(program => new Date(program.stopUtc).getTime() > timelineStartMs && new Date(program.startUtc).getTime() < timelineEndMs)
+  const statusLeft = Math.max(12, scrollLeft - EPG_CHANNEL_WIDTH + 12)
+  return <div className="epg-lane" style={{ top, width: EPG_CHANNEL_WIDTH + EPG_TIMELINE_WIDTH, height: EPG_ROW_HEIGHT }}>
+    <button type="button" className="epg-channel-heading" style={{ width: EPG_CHANNEL_WIDTH }} onClick={onPlay} aria-label={`Play ${channel.name}`}>
+      <div className="epg-channel-logo">{channel.logoUrl ? <img src={channel.logoUrl} alt="" loading="lazy" /> : channel.name.trim().charAt(0).toUpperCase()}</div>
+      <div><small>{channel.channelNumber || channel.category || 'LIVE CHANNEL'}</small><strong>{channel.name}</strong><span>{channel.providerName}</span></div>
+      <span className="epg-channel-play" aria-hidden="true">▶</span>
+    </button>
+    <div className="epg-program-track" style={{ width: EPG_TIMELINE_WIDTH }}>
+      {loading ? <span className="epg-row-status" style={{ left: statusLeft }}>Loading…</span> : error ? <span className="epg-row-status" style={{ left: statusLeft }}>{error}</span> : visiblePrograms.map(program => {
+        const programStart = new Date(program.startUtc).getTime()
+        const programStop = new Date(program.stopUtc).getTime()
+        const isNow = programStart <= now.getTime() && programStop > now.getTime()
+        const left = Math.max(0, (programStart - timelineStartMs) / (EPG_TICK_MINUTES * 60 * 1000) * EPG_TICK_WIDTH)
+        const right = Math.min(EPG_TIMELINE_WIDTH, (programStop - timelineStartMs) / (EPG_TICK_MINUTES * 60 * 1000) * EPG_TICK_WIDTH)
+        return <button type="button" key={`${program.startUtc}-${program.title}`} className={`epg-program ${isNow ? 'current' : ''}`} style={{ left, width: Math.max(44, right - left - 3) }} onClick={onPlay} title={`${program.title} · ${new Date(program.startUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}>
+          <strong>{program.title}</strong>
+          <small>{new Date(program.startUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – {new Date(program.stopUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>
+          {isNow && <span>ON NOW</span>}
+        </button>
+      })}
+      {!loading && !error && visiblePrograms.length === 0 && <span className="epg-row-status" style={{ left: statusLeft }}>No guide data from provider</span>}
+    </div>
+  </div>
 }
 
 export default App

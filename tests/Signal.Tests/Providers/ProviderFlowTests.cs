@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
@@ -34,6 +35,9 @@ public sealed class ProviderFlowTests
         var savedProvider = await saved.Content.ReadFromJsonAsync<JsonElement>();
         var id = savedProvider.GetProperty("id").GetInt32();
         Assert.DoesNotContain("playlist-secret", await saved.Content.ReadAsStringAsync());
+        var detail = await client.GetFromJsonAsync<JsonElement>($"/api/v1/providers/{id}");
+        Assert.Equal("Home playlist", detail.GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/v1/providers/9999")).StatusCode);
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -51,7 +55,7 @@ public sealed class ProviderFlowTests
         var update = await client.PutAsJsonAsync($"/api/v1/providers/{id}", new { name = "Updated playlist", type = "m3u", url = "https://provider.test/playlist?token=second-secret", username = (string?)null, password = (string?)null });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/v1/providers/{id}")).StatusCode);
-        Assert.Empty(await client.GetFromJsonAsync<JsonElement[]>("/api/v1/providers"));
+        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>("/api/v1/providers")) ?? []);
     }
 
     [Fact]
@@ -74,7 +78,75 @@ public sealed class ProviderFlowTests
         Assert.DoesNotContain("streamUrl", body);
     }
 
-    private sealed class ProviderApiFactory : WebApplicationFactory<Program>
+    [Fact]
+    public async Task SyncsSavedProviderIdempotentlyAndFiltersLiveChannelsWithoutExposingStreamUrls()
+    {
+        await using var factory = new ProviderApiFactory();
+        using var client = factory.CreateClient();
+        var saved = await client.PostAsJsonAsync("/api/v1/providers", new
+        {
+            name = "News source", type = "m3u", url = "https://provider.test/playlist", username = (string?)null, password = (string?)null
+        });
+        var providerId = (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+
+        var firstSync = await client.PostAsync($"/api/v1/providers/{providerId}/sync", null);
+        Assert.Equal(HttpStatusCode.OK, firstSync.StatusCode);
+        var firstResult = await firstSync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, firstResult.GetProperty("addedCount").GetInt32());
+        Assert.Equal(0, firstResult.GetProperty("updatedCount").GetInt32());
+
+        var secondSync = await client.PostAsync($"/api/v1/providers/{providerId}/sync", null);
+        var secondResult = await secondSync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, secondResult.GetProperty("addedCount").GetInt32());
+        Assert.Equal(1, secondResult.GetProperty("updatedCount").GetInt32());
+
+        var page = await client.GetFromJsonAsync<JsonElement>($"/api/v1/channels?search=HD!%20news&category=News&providerId={providerId}&language=English&quality=HD&page=1&pageSize=20");
+        Assert.Equal(1, page.GetProperty("totalCount").GetInt32());
+        Assert.Equal("News HD", page.GetProperty("items")[0].GetProperty("name").GetString());
+        Assert.Equal("News source", page.GetProperty("items")[0].GetProperty("providerName").GetString());
+        Assert.Contains("News", page.GetProperty("categories").EnumerateArray().Select(item => item.GetString()));
+        Assert.DoesNotContain("streamUrl", page.ToString());
+        Assert.DoesNotContain("channel.m3u8", page.ToString());
+
+        var channelId = page.GetProperty("items")[0].GetProperty("id").GetInt32();
+        using var playbackClient = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var playback = await playbackClient.GetFromJsonAsync<JsonElement>($"/api/v1/channels/{channelId}/play");
+        Assert.Equal("https://stream.test/channel.m3u8", playback.GetProperty("url").GetString());
+        Assert.True(playback.GetProperty("isHls").GetBoolean());
+        Assert.False(playback.GetProperty("isTransportStream").GetBoolean());
+        var playbackResponse = await playbackClient.GetAsync($"/api/v1/channels/{channelId}/play");
+        Assert.Contains("no-store", playbackResponse.Headers.CacheControl?.ToString());
+        var guide = await playbackClient.GetFromJsonAsync<JsonElement[]>($"/api/v1/channels/{channelId}/epg");
+        Assert.Equal("Morning News", Assert.Single(guide!).GetProperty("title").GetString());
+
+        var favorite = await client.PutAsJsonAsync($"/api/v1/channels/{channelId}/favorite", new { isFavorite = true });
+        Assert.Equal(HttpStatusCode.OK, favorite.StatusCode);
+        await client.PostAsync($"/api/v1/providers/{providerId}/sync", null);
+        var favorites = await client.GetFromJsonAsync<JsonElement>("/api/v1/channels?favorites=true");
+        Assert.Equal(1, favorites.GetProperty("totalCount").GetInt32());
+        Assert.True(favorites.GetProperty("items")[0].GetProperty("isFavorite").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RequiresAuthenticationAndAdministratorRoleWhenAuthenticationIsEnabled()
+    {
+        await using var factory = new ProviderApiFactory(authenticationEnabled: true);
+        using var client = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/v1/providers")).StatusCode);
+
+        var registration = await client.PostAsJsonAsync("/api/v1/auth/register", new { email = "admin@example.test", password = "Admin!Password123" });
+        Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
+        var login = await client.PostAsJsonAsync("/api/v1/auth/login", new { email = "admin@example.test", password = "Admin!Password123" });
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/v1/providers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/v1/providers", new
+        {
+            name = "M3U", type = "m3u", url = "https://provider.test/playlist", username = (string?)null, password = (string?)null
+        })).StatusCode);
+    }
+
+    private sealed class ProviderApiFactory(bool authenticationEnabled = false) : WebApplicationFactory<Program>
     {
         public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-provider-{Guid.NewGuid():N}.db");
 
@@ -84,7 +156,8 @@ public sealed class ProviderFlowTests
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Database:Path"] = DatabasePath,
-                ["Authentication:Enabled"] = "false"
+                ["Authentication:Enabled"] = authenticationEnabled.ToString(),
+                ["Authentication:LocalRegistrationEnabled"] = "false"
             }));
             builder.ConfigureServices(services =>
             {
@@ -127,8 +200,10 @@ public sealed class ProviderFlowTests
         {
             var url = request.RequestUri!;
             var content = url.AbsolutePath.EndsWith("playlist", StringComparison.Ordinal)
-                ? "#EXTM3U\n#EXTINF:-1 tvg-id=bbc group-title=News,News HD\nhttps://stream.test/channel.m3u8"
-                : url.Query.Contains("get_live_categories", StringComparison.Ordinal)
+                ? "#EXTM3U url-tvg=\"https://provider.test/guide.xml\"\n#EXTINF:-1 tvg-id=bbc tvg-language=\"en&#x20;\" tvg-chno=1 group-title=News,News HD\nhttps://stream.test/channel.m3u8"
+                : url.AbsolutePath.EndsWith("guide.xml", StringComparison.Ordinal)
+                    ? $"<tv><programme channel=\"bbc\" start=\"{DateTimeOffset.UtcNow.AddMinutes(-10):yyyyMMddHHmmss} +0000\" stop=\"{DateTimeOffset.UtcNow.AddMinutes(50):yyyyMMddHHmmss} +0000\"><title>Morning News</title></programme></tv>"
+                    : url.Query.Contains("get_live_categories", StringComparison.Ordinal)
                     ? "[{\"category_id\":4,\"category_name\":\"Sports\"}]"
                     : "[{\"stream_id\":12,\"name\":\"Sports HD\",\"category_id\":4,\"epg_channel_id\":\"sports.uk\",\"container_extension\":\"m3u8\"}]";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });

@@ -17,8 +17,14 @@ public static class ProviderEndpoints
 
         group.MapGet("/", async (SignalDbContext db, CancellationToken cancellationToken) =>
             Results.Ok(await db.Providers.AsNoTracking().OrderBy(provider => provider.Name)
-                .Select(provider => new ProviderSummary(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastChannelCount))
+                .Select(provider => new ProviderSummary(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastSyncedAtUtc, provider.LastChannelCount))
                 .ToListAsync(cancellationToken)));
+
+        group.MapGet("/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var provider = await db.Providers.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            return provider is null ? Results.NotFound() : Results.Ok(ToSummary(provider));
+        });
 
         group.MapPost("/test", async (CreateProviderRequest request, IHttpClientFactory clients, CancellationToken cancellationToken) =>
         {
@@ -80,11 +86,38 @@ public static class ProviderEndpoints
             provider.Name = name;
             provider.Type = type;
             provider.ProtectedCredentials = protection.CreateProtector("Signal.ProviderCredentials.v1").Protect(JsonSerializer.Serialize(credentials));
+            provider.LastSyncedAtUtc = null;
             provider.LastTestedAtUtc = null;
             provider.LastChannelCount = null;
+            await db.Channels.Where(channel => channel.ProviderId == id).ExecuteUpdateAsync(update => update.SetProperty(channel => channel.IsAvailable, false), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             return Results.Ok(ToSummary(provider));
         }).RequireAdminWhenEnabled(authenticationEnabled);
+
+        group.MapPost("/{id:int}/sync", async (int id, ProviderSyncService sync, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var result = await sync.SyncAsync(id, cancellationToken);
+                return result is null ? Results.NotFound() : Results.Ok(result);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Results.Problem("The provider did not respond within 45 seconds.", statusCode: StatusCodes.Status504GatewayTimeout);
+            }
+            catch (HttpRequestException)
+            {
+                return Results.Problem("Could not connect to the provider. Check the address and credentials.", statusCode: StatusCodes.Status502BadGateway);
+            }
+            catch (InvalidDataException)
+            {
+                return Results.Problem("The provider responded, but its channel data could not be imported.", statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
+            catch (JsonException)
+            {
+                return Results.Problem("The provider response could not be read.", statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
+        }).RequireRateLimiting("auth").RequireAdminWhenEnabled(authenticationEnabled);
 
         group.MapPost("/{id:int}/test", async (int id, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients, CancellationToken cancellationToken) =>
         {
@@ -157,5 +190,5 @@ public static class ProviderEndpoints
         .Select(channel => new ProviderChannelSummary(channel.DisplayName ?? channel.OriginalName, channel.Category, channel.Language, channel.Country, channel.ChannelNumber, channel.LogoUrl, channel.EpgChannelId, channel.ContainerExtension))
         .ToArray());
 
-    private static ProviderSummary ToSummary(IptvProvider provider) => new(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastChannelCount);
+    private static ProviderSummary ToSummary(IptvProvider provider) => new(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastSyncedAtUtc, provider.LastChannelCount);
 }

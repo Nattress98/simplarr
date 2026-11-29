@@ -7,9 +7,11 @@ using Signal.Api.Endpoints;
 using Signal.Api.Data;
 using Signal.Api.Models;
 using Signal.Api.Services.Authentication;
+using Signal.Api.Services.Providers;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
+builder.Services.AddMemoryCache();
 var databasePath = builder.Configuration["Database:Path"] ?? builder.Configuration["SIGNAL_DB_PATH"] ?? Path.Combine(builder.Environment.ContentRootPath, "data", "signal.db");
 var databaseDirectory = Path.GetDirectoryName(databasePath);
 if (!string.IsNullOrEmpty(databaseDirectory)) Directory.CreateDirectory(databaseDirectory);
@@ -17,7 +19,9 @@ builder.Services.AddDbContext<SignalDbContext>(options => options.UseSqlite($"Da
 var protectionKeysPath = Path.Combine(databaseDirectory ?? builder.Environment.ContentRootPath, Path.GetFileNameWithoutExtension(databasePath) + "-keys");
 Directory.CreateDirectory(protectionKeysPath);
 builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(protectionKeysPath));
-builder.Services.AddHttpClient("providers", client => client.Timeout = TimeSpan.FromSeconds(45));
+builder.Services.AddHttpClient("providers", client => client.Timeout = TimeSpan.FromSeconds(45))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli })
+    .RemoveAllLoggers();
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
     options.User.RequireUniqueEmail = true;
@@ -33,6 +37,7 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     .AddEntityFrameworkStores<SignalDbContext>()
     .AddSignInManager();
 builder.Services.AddScoped<AuthTokenService>();
+builder.Services.AddScoped<Signal.Api.Services.Providers.ProviderSyncService>();
 builder.Services.AddAuthentication("SignalBearer")
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, AccessTokenAuthenticationHandler>("SignalBearer", _ => { });
 builder.Services.AddAuthorization(options =>
@@ -56,6 +61,10 @@ await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
     await db.Database.MigrateAsync();
+    var unindexedChannels = await db.Channels.Include(channel => channel.Provider).Where(channel => channel.SearchText == "").ToListAsync();
+    foreach (var channel in unindexedChannels)
+        channel.SearchText = ChannelSearch.Normalize(string.Join(' ', new[] { channel.Name, channel.OriginalName, channel.Category, channel.ChannelNumber, channel.Provider.Name }.Where(value => !string.IsNullOrWhiteSpace(value))));
+    if (unindexedChannels.Count > 0) await db.SaveChangesAsync();
     var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
     foreach (var role in new[] { "User", "Administrator" })
         if (!await roleManager.RoleExistsAsync(role)) await roleManager.CreateAsync(new IdentityRole(role));
@@ -120,6 +129,7 @@ app.MapGet("/api/v1/installation", async (SignalDbContext db, CancellationToken 
 }).AllowAnonymous();
 app.MapAuthEndpoints();
 app.MapProviderEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
+app.MapChannelEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
 if (servesWebClient) app.MapFallbackToFile("index.html");
 app.Run();
 

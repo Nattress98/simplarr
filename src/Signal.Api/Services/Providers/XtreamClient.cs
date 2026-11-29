@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Signal.Api.Models;
@@ -7,6 +8,65 @@ namespace Signal.Api.Services.Providers;
 
 public sealed class XtreamClient(HttpClient httpClient, Uri server, string username, string password)
 {
+    public async Task<IReadOnlyList<EpgProgram>> GetShortEpgAsync(string streamId, CancellationToken cancellationToken = default)
+    {
+        var root = server.ToString().TrimEnd('/') + "/";
+        var query = $"username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_short_epg&stream_id={Uri.EscapeDataString(streamId)}&limit=24";
+        using var response = await httpClient.GetAsync(new Uri(root + "player_api.php?" + query), cancellationToken);
+        response.EnsureSuccessStatusCode();
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        if (!json.RootElement.TryGetProperty("epg_listings", out var listings) || listings.ValueKind != JsonValueKind.Array) return [];
+        var now = DateTimeOffset.UtcNow;
+        return listings.EnumerateArray().Select(item =>
+        {
+            var start = ReadDate(item, "start_timestamp", "start");
+            var stop = ReadDate(item, "stop_timestamp", "end");
+            var title = ReadText(item, "title");
+            var description = ReadText(item, "description");
+            return new EpgProgram(streamId, string.IsNullOrWhiteSpace(title) ? "Untitled programme" : title, description, start, stop, start <= now && stop > now);
+        }).Where(item => item.StopUtc > now.AddHours(-2) && item.StartUtc < now.AddHours(24)).OrderBy(item => item.StartUtc).ToArray();
+    }
+
+    private static string? ReadText(JsonElement item, string name)
+    {
+        if (!item.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) return null;
+        var text = value.GetString();
+        return text is null ? null : DecodeProviderText(text);
+    }
+
+    // Most Xtream servers base64-encode short EPG titles and descriptions. Keep plain
+    // text untouched when the value is not valid base64 or does not decode to text.
+    private static string DecodeProviderText(string value)
+    {
+        var compact = string.Concat(value.Where(character => !char.IsWhiteSpace(character)));
+        if (compact.Length < 4 || compact.Length % 4 != 0) return value;
+        var normalized = compact.Replace('-', '+').Replace('_', '/');
+        var buffer = new byte[normalized.Length];
+        if (!Convert.TryFromBase64String(normalized, buffer, out var written) || written == 0) return value;
+        string decoded;
+        try
+        {
+            decoded = new UTF8Encoding(false, true).GetString(buffer, 0, written);
+        }
+        catch (DecoderFallbackException)
+        {
+            return value;
+        }
+        if (!decoded.Any(char.IsLetterOrDigit)) return value;
+        if (decoded.Any(character => char.IsControl(character) && character is not '\r' and not '\n' and not '\t')) return value;
+        return decoded.Trim();
+    }
+
+    private static DateTimeOffset ReadDate(JsonElement item, string timestampName, string dateName)
+    {
+        if (item.TryGetProperty(timestampName, out var timestamp) && long.TryParse(timestamp.ToString(), out var unix))
+            return DateTimeOffset.FromUnixTimeSeconds(unix);
+        var raw = ReadText(item, dateName);
+        return DateTimeOffset.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var date)
+            ? date.ToUniversalTime()
+            : DateTimeOffset.UnixEpoch;
+    }
+
     public async Task<IReadOnlyList<ProviderChannel>> GetLiveChannelsAsync(CancellationToken cancellationToken = default)
     {
         var root = server.ToString().TrimEnd('/') + "/";
