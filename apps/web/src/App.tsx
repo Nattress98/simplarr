@@ -233,15 +233,9 @@ function App() {
     window.history.replaceState(null, '', '#live')
   }
 
-  const navigateGuide = (event: MouseEvent<HTMLAnchorElement>) => {
-    event.preventDefault()
-    if (authScreen !== 'off' && authScreen !== 'authenticated') {
-      setAppPage('home')
-      accountEmailRef.current?.focus({ preventScroll: true })
-      return
-    }
-    setAppPage('guide')
-    window.history.replaceState(null, '', '#guide')
+  const switchLiveView = (view: 'live' | 'guide') => {
+    setAppPage(view)
+    window.history.replaceState(null, '', view === 'guide' ? '#guide' : '#live')
   }
 
   const syncProviders = async () => {
@@ -423,7 +417,7 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="/" aria-label="Signal home"><span className="brand-mark">S</span><span>SIGNAL</span></a>
-        <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a href="#sports">Sports</a><a className={appPage === 'live' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a><a className={appPage === 'guide' ? 'active' : ''} href="#guide" onClick={navigateGuide}>Guide</a></nav>
+        <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a href="#sports">Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
         <div className="profile" aria-label="Local installation">{installation?.name ?? 'Local'}</div>
       </header>
       {appPage === 'home' && <><section className="hero" id="home">
@@ -490,11 +484,7 @@ function App() {
           {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
         </div>}
       </section></>}
-      {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-labelledby="live-heading">
-        <header className="live-page-heading">
-          <div><p className="eyebrow">{appPage === 'guide' ? 'CHANNEL GUIDE' : 'CHANNEL LIBRARY'}</p><h1 id="live-heading">{appPage === 'guide' ? 'Guide' : 'Live TV'}</h1><p>{channelPage.totalCount.toLocaleString()} channels from your providers</p></div>
-          {appPage === 'live' && <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy || providers.length === 0}>{syncBusy ? 'Syncing channels…' : 'Sync channels'} <span aria-hidden="true">↻</span></button>}
-        </header>
+      {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
         {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
         <div className="live-filters" aria-label="Filter channels">
           <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
@@ -502,7 +492,14 @@ function App() {
           <SmartDropdown label="Provider" value={channelProvider} placeholder="All providers" options={providers.map(item => ({ value: String(item.id), label: item.name }))} onChange={value => { setChannelProvider(value); setChannelPageNumber(1) }} />
           <SmartDropdown label="Language" value={channelLanguage} placeholder="All languages" options={channelPage.languages.map(value => ({ value, label: value }))} onChange={value => { setChannelLanguage(value); setChannelPageNumber(1) }} />
           <SmartDropdown label="Quality" value={channelQuality} placeholder="Any quality" options={channelPage.qualities.map(value => ({ value, label: value }))} onChange={value => { setChannelQuality(value); setChannelPageNumber(1) }} />
-          <button type="button" className="clear-filters" onClick={clearChannelFilters} disabled={!channelSearch && !channelCategory && !channelProvider && !channelLanguage && !channelQuality}>Clear filters</button>
+          <div className="live-filters-actions">
+            <button type="button" className="sync-channels" onClick={() => void syncProviders()} disabled={syncBusy || providers.length === 0} aria-label="Sync channels" title="Sync channels">{syncBusy ? 'Syncing…' : 'Sync'} <span aria-hidden="true">↻</span></button>
+            <button type="button" className="clear-filters" onClick={clearChannelFilters} disabled={!channelSearch && !channelCategory && !channelProvider && !channelLanguage && !channelQuality}>Clear filters</button>
+            <div className="view-switch" role="group" aria-label="Channel view">
+              <button type="button" className={appPage === 'live' ? 'active' : ''} aria-pressed={appPage === 'live'} aria-label="List view" title="List view" onClick={() => switchLiveView('live')}><ListIcon /></button>
+              <button type="button" className={appPage === 'guide' ? 'active' : ''} aria-pressed={appPage === 'guide'} aria-label="Guide view" title="Guide view" onClick={() => switchLiveView('guide')}><GuideIcon /></button>
+            </div>
+          </div>
         </div>
         {syncMessage && <p className="live-notice" role="status">{syncMessage}</p>}{syncError && <p className="live-error" role="alert">{syncError}</p>}{channelsError && <p className="live-error" role="alert">{channelsError}</p>}
         {channelsLoading && channelPage.items.length === 0 && <p className="live-loading" role="status">Loading channels…</p>}
@@ -631,10 +628,53 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [theatre, setTheatre] = useState(false)
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement === playerRef.current) void document.exitFullscreen()
-    else void playerRef.current?.requestFullscreen()
+  const [fullscreen, setFullscreen] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [duration, setDuration] = useState(0)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [volume, setVolume] = useState(1)
+  const [muted, setMuted] = useState(false)
+  const [controlsVisible, setControlsVisible] = useState(true)
+  const hideTimerRef = useRef<number | undefined>(undefined)
+  const showControls = () => {
+    setControlsVisible(true)
+    window.clearTimeout(hideTimerRef.current)
+    hideTimerRef.current = window.setTimeout(() => setControlsVisible(false), 2800)
   }
+  useEffect(() => {
+    if (!playing) {
+      window.clearTimeout(hideTimerRef.current)
+      setControlsVisible(true)
+    }
+  }, [playing])
+  useEffect(() => () => window.clearTimeout(hideTimerRef.current), [])
+  useEffect(() => {
+    const sync = () => {
+      setFullscreen(document.fullscreenElement !== null)
+      showControls()
+    }
+    document.addEventListener('fullscreenchange', sync)
+    return () => document.removeEventListener('fullscreenchange', sync)
+  }, [])
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) { void document.exitFullscreen(); return }
+    void playerRef.current?.requestFullscreen()
+  }
+  const togglePlay = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused) void video.play().catch(() => undefined)
+    else video.pause()
+    showControls()
+  }
+  const toggleMute = () => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+    if (!video.muted && video.volume === 0) video.volume = 1
+    showControls()
+  }
+  const isLive = !Number.isFinite(duration)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -720,11 +760,82 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   }, [channel.id, accessToken])
 
   return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''}`} aria-labelledby="player-title">
-      <div className="player-screen"><video ref={videoRef} controls autoPlay playsInline aria-label={channel.name} onError={() => setError(current => current || 'The provider stream could not be played in this browser.')} />{loading && <div className="player-loading" role="status">Connecting to provider…</div>}</div>
-      <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className={theatre ? 'active' : ''} aria-pressed={theatre} onClick={() => setTheatre(value => !value)}>Theatre mode</button><button type="button" onClick={toggleFullscreen}>Fullscreen</button><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>
+      <div className="player-screen" onMouseMove={showControls} onMouseLeave={() => { if (playing) setControlsVisible(false) }}>
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          aria-label={channel.name}
+          onClick={togglePlay}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
+          onDurationChange={event => setDuration(event.currentTarget.duration)}
+          onVolumeChange={event => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted) }}
+          onError={() => setError(current => current || 'The provider stream could not be played in this browser.')}
+        />
+        {loading && <div className="player-loading" role="status">Connecting to provider…</div>}
+        <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
+          <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
+          <button type="button" className="player-control-button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeMutedIcon /> : <VolumeIcon />}</button>
+          <input className="player-volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} aria-label="Volume" onChange={event => { const video = videoRef.current; if (!video) return; const next = Number(event.target.value); video.volume = next; video.muted = next === 0 }} />
+          <span className="player-time">{formatPlayerTime(currentTime)}</span>
+          {isLive
+            ? <span className="player-live">LIVE</span>
+            : <input className="player-seek" type="range" min="0" max={duration} step="0.5" value={Math.min(currentTime, duration)} aria-label="Seek" onChange={event => { const video = videoRef.current; if (video) video.currentTime = Number(event.target.value) }} />}
+          <button type="button" className={`player-control-button ${theatre ? 'active' : ''}`} aria-pressed={theatre} aria-label="Theatre mode" title="Theatre mode" onClick={() => setTheatre(value => !value)}><TheatreIcon /></button>
+          <button type="button" className="player-control-button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}</button>
+        </div>
+      </div>
+      <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>
       {error && <p className="player-error" role="alert">{error}</p>}
       <ProgrammeList channel={channel} accessToken={accessToken} />
     </section>
+}
+
+function PlayIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
+}
+
+function ListIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11" /><path d="M4 6h.01M4 12h.01M4 18h.01" strokeWidth="2.6" /></svg>
+}
+
+function GuideIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 9h18M9 9v10" /></svg>
+}
+
+function PauseIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" /></svg>
+}
+
+function VolumeIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" /><path d="M16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+}
+
+function VolumeMutedIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" /><path d="M17 9l5 6M22 9l-5 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+}
+
+function TheatreIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M8 5v14M16 5v14" /></svg>
+}
+
+function FullscreenIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" /></svg>
+}
+
+function ExitFullscreenIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></svg>
+}
+
+function formatPlayerTime(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const remainder = total % 60
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}` : `${minutes}:${String(remainder).padStart(2, '0')}`
 }
 
 type EpgProgram = { channelId: string; title: string; description: string | null; startUtc: string; stopUtc: string; isNow: boolean }
@@ -744,7 +855,7 @@ function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel
   }, [channel.id, accessToken])
   return <section className="programme-list" aria-label={`Programmes for ${channel.name}`}>
     <header className="programme-list-heading">
-      <div><p className="eyebrow">NOW &amp; NEXT</p><h2>{channel.name}</h2></div>
+      <h2>Now &amp; Next</h2>
       {onClose && <button type="button" className="programme-list-close" onClick={onClose} aria-label="Close guide">×</button>}
     </header>
     {loading && <p className="programme-list-status" role="status">Loading guide…</p>}
