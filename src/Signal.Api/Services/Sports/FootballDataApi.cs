@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Signal.Api.Models.Sports;
@@ -8,15 +7,18 @@ using Signal.Api.Models.Sports;
 namespace Signal.Api.Services.Sports;
 
 /// <summary>
-/// Fixture provider backed by football-data.org v4. A single matches request is
-/// made for the configured date window; competition and team records are
-/// de-duplicated from the inline match payload to minimise API quota usage.
+/// Fixture provider backed by football-data.org v4. Requests are split into
+/// windows of at most ten days because the provider rejects longer periods, and
+/// competition, team and fixture records are de-duplicated across those windows.
 /// </summary>
 public sealed class FootballDataApi(
     IHttpClientFactory httpClientFactory,
     IOptions<SportsOptions> options,
     ILogger<FootballDataApi> logger) : ISportsDataProvider
 {
+    /// <summary>The provider rejects date ranges longer than ten days.</summary>
+    public const int MaxWindowDays = 10;
+
     private static readonly Dictionary<string, (string Country, string Region)> Areas = new(StringComparer.OrdinalIgnoreCase)
     {
         ["PL"] = ("England", "Europe"),
@@ -47,6 +49,37 @@ public sealed class FootballDataApi(
         if (!IsConfigured) return SportsDataSnapshot.Empty;
         if (toUtc <= fromUtc) return SportsDataSnapshot.Empty;
 
+        var competitions = new Dictionary<string, ExternalCompetition>(StringComparer.Ordinal);
+        var teams = new Dictionary<string, ExternalTeam>(StringComparer.Ordinal);
+        var fixtures = new Dictionary<string, ExternalFixture>(StringComparer.Ordinal);
+
+        foreach (var (windowFrom, windowTo) in EnumerateWindows(fromUtc, toUtc))
+        {
+            using var document = await FetchWindowAsync(windowFrom, windowTo, cancellationToken);
+            Parse(document.RootElement, competitions, teams, fixtures);
+        }
+
+        return new SportsDataSnapshot(competitions.Values.ToArray(), teams.Values.ToArray(), fixtures.Values.ToArray());
+    }
+
+    /// <summary>
+    /// Splits the requested range into provider-compatible date windows. The
+    /// provider treats dateFrom and dateTo as inclusive, so each window spans at
+    /// most <see cref="MaxWindowDays"/> days.
+    /// </summary>
+    internal static IEnumerable<(DateTime From, DateTime To)> EnumerateWindows(DateTime fromUtc, DateTime toUtc)
+    {
+        var lastDate = toUtc.Date;
+        for (var cursor = fromUtc.Date; cursor < toUtc; cursor = cursor.AddDays(MaxWindowDays + 1))
+        {
+            var windowEnd = cursor.AddDays(MaxWindowDays);
+            if (windowEnd > lastDate) windowEnd = lastDate;
+            yield return (cursor, windowEnd);
+        }
+    }
+
+    private async Task<JsonDocument> FetchWindowAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    {
         var baseUrl = _options.FootballDataBaseUrl.TrimEnd('/');
         var url = $"{baseUrl}/v4/matches?dateFrom={fromUtc:yyyy-MM-dd}&dateTo={toUtc:yyyy-MM-dd}";
         var client = httpClientFactory.CreateClient("sports");
@@ -71,13 +104,16 @@ public sealed class FootballDataApi(
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
                 throw new SportsProviderException("The football data provider rejected the configured API key.");
             if (!response.IsSuccessStatusCode)
-                throw new SportsProviderException($"The football data provider returned {(int)response.StatusCode}.");
+            {
+                var detail = await ReadErrorMessageAsync(response, cancellationToken);
+                var suffix = string.IsNullOrWhiteSpace(detail) ? "." : $": {detail}";
+                throw new SportsProviderException($"The football data provider returned {(int)response.StatusCode}{suffix}");
+            }
 
             try
             {
-                using var document = await JsonDocument.ParseAsync(
+                return await JsonDocument.ParseAsync(
                     await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-                return Parse(document.RootElement);
             }
             catch (JsonException exception)
             {
@@ -87,14 +123,33 @@ public sealed class FootballDataApi(
         }
     }
 
-    private static SportsDataSnapshot Parse(JsonElement root)
+    private static async Task<string?> ReadErrorMessageAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+            if (!document.RootElement.TryGetProperty("message", out var message) ||
+                message.ValueKind != JsonValueKind.String)
+                return null;
+            var text = message.GetString()?.Trim();
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            return text.Length > 200 ? text[..200] : text;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void Parse(
+        JsonElement root,
+        Dictionary<string, ExternalCompetition> competitions,
+        Dictionary<string, ExternalTeam> teams,
+        Dictionary<string, ExternalFixture> fixtures)
     {
         if (!root.TryGetProperty("matches", out var matches) || matches.ValueKind != JsonValueKind.Array)
-            return SportsDataSnapshot.Empty;
-
-        var competitions = new Dictionary<string, ExternalCompetition>(StringComparer.Ordinal);
-        var teams = new Dictionary<string, ExternalTeam>(StringComparer.Ordinal);
-        var fixtures = new List<ExternalFixture>();
+            return;
 
         foreach (var match in matches.EnumerateArray())
         {
@@ -139,18 +194,17 @@ public sealed class FootballDataApi(
                 teams[awayKey] = ToTeam(awayKey, away);
 
             var (homeScore, awayScore) = ReadScore(match);
-            fixtures.Add(new ExternalFixture(
-                $"fd:{externalId}",
+            var fixtureKey = $"fd:{externalId}";
+            fixtures[fixtureKey] = new ExternalFixture(
+                fixtureKey,
                 competitionKey,
                 homeKey,
                 awayKey,
                 scheduled.Value,
                 FixtureStatus.FromProvider(ReadString(match, "status")),
                 homeScore,
-                awayScore));
+                awayScore);
         }
-
-        return new SportsDataSnapshot(competitions.Values.ToArray(), teams.Values.ToArray(), fixtures);
     }
 
     private static ExternalTeam ToTeam(string key, JsonElement team) => new(
