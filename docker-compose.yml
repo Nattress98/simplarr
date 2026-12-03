@@ -1,5 +1,6 @@
 services:
   signal:
+    image: ${SIGNAL_IMAGE:-ghcr.io/nattress98/simplarr:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -11,6 +12,9 @@ services:
       Authentication__LocalRegistrationEnabled: ${Authentication__LocalRegistrationEnabled:-false}
       SIGNAL_ADMIN_EMAIL: ${SIGNAL_ADMIN_EMAIL:-}
       SIGNAL_ADMIN_PASSWORD: ${SIGNAL_ADMIN_PASSWORD:-}
+      Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
+      Sports__SyncIntervalHours: ${Sports__SyncIntervalHours:-6}
+      Sports__BackgroundSyncEnabled: ${Sports__BackgroundSyncEnabled:-true}
     volumes:
       - signal-data:/data
     restart: unless-stopped
