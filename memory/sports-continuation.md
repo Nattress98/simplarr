@@ -22,7 +22,7 @@
 ### Sync
 - `SportsSyncService` upserts competitions/teams/fixtures and replaces broadcasts for the window.
 - `SportsSyncBackgroundService` runs every `SyncIntervalHours`, creating a DI scope per run.
-- `POST /api/v1/sports/sync` triggers a manual sync.
+- `POST /api/v1/sports/sync` triggers a manual sync; `{ "date": "YYYY-MM-DD" }` fetches just that UTC day, `{ fromUtc, toUtc }` fetches a range, and an empty body uses the configured window.
 
 ### API
 - `GET /api/v1/sports/competitions[/{id}]`
@@ -30,12 +30,13 @@
 - `GET /api/v1/sports/fixtures`, `/fixtures/live`, `/fixtures/{id}`
 - `GET /api/v1/sports/fixtures/{id}/broadcasts`
 - `GET /api/v1/sports/search?q=...`
-- Fixture filters: `competitionId`, `teamId`, `team`, `status`, `live`, `from`, `to`, `language`, `quality`.
+- Fixture filters: `date` (single UTC day, defaults to today), `competitionId`, `teamId`, `team`, `status`, `live`, `from`, `to`, `language`, `quality`.
 
 ### Frontend
-- `apps/web/src/sports.tsx` shows fixtures with real team names/logos, scores, statuses and EPG broadcasts.
+- `apps/web/src/sports.tsx` is a day-by-day schedule: prev/next day steps, a Today shortcut, a date picker, and per-day sync.
+- Fixtures are grouped by competition with kickoff time, team badges, score/status and inline channel buttons.
 - Filters: competition, team search, status, language, quality.
-- Broadcast list shows channel, provider, programme, language/quality and confidence; Watch opens the existing player through `App.tsx`.
+- Broadcast buttons open the existing player through `App.tsx`; provisional matches use a dashed chip.
 
 ### Tests
 - `tests/Signal.Tests/Sports/SportsBroadcastMatcherTests.cs`
