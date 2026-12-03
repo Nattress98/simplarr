@@ -56,6 +56,8 @@ docker compose --env-file .env.example up --build -d
 
 Open `http://localhost:8080`. The single image serves the React app and API; SQLite persists in the `signal-data` volume. Set `SIGNAL_IMAGE` to point Compose at a different registry or tag.
 
+`.env` is read by Docker Compose only. Use the double-underscore form for nested settings (for example `Sports__FootballDataApiKey`) so Compose passes them to the container and ASP.NET Core maps them to configuration keys; single underscores do not bind. When running `dotnet run` directly, set the same names in your shell instead.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `main`, `v*` tags, and manual dispatch. The test job restores the API, runs `dotnet test`, builds the web client, and validates `docker-compose.yml`. The image job then builds `Dockerfile` with Buildx layer caching and, for every run except pull requests, pushes to GitHub Container Registry:
