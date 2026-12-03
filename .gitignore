@@ -7,6 +7,9 @@
 !.env.example
 *.user
 *.suo
-data/
+/data/
 **/*-keys/
 *.log
+*.db
+*.db-shm
+*.db-wal

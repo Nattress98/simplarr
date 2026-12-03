@@ -1,0 +1,74 @@
+namespace Signal.Api.Models.Sports;
+
+/// <summary>
+/// A scheduled football fixture. Broadcasts are resolved separately from
+/// provider EPG data and reference the fixture rather than duplicating it.
+/// </summary>
+public sealed class Fixture
+{
+    public int Id { get; set; }
+    public string ExternalId { get; set; } = "";
+    public int CompetitionId { get; set; }
+    public int HomeTeamId { get; set; }
+    public int AwayTeamId { get; set; }
+    public DateTime ScheduledAtUtc { get; set; }
+    public string Status { get; set; } = FixtureStatus.Scheduled;
+    public int? HomeScore { get; set; }
+    public int? AwayScore { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+
+    public Competition? Competition { get; set; }
+    public Team? HomeTeam { get; set; }
+    public Team? AwayTeam { get; set; }
+    public ICollection<Broadcast> Broadcasts { get; set; } = new List<Broadcast>();
+}
+
+/// <summary>Normalised fixture status values used by the API and UI.</summary>
+public static class FixtureStatus
+{
+    public const string Scheduled = "Scheduled";
+    public const string Live = "Live";
+    public const string HalfTime = "Half-time";
+    public const string Finished = "Finished";
+    public const string Postponed = "Postponed";
+    public const string Cancelled = "Cancelled";
+    public const string Suspended = "Suspended";
+
+    public static bool IsLive(string status) =>
+        status is Live or HalfTime;
+
+    public static string FromProvider(string? status) => status?.ToUpperInvariant() switch
+    {
+        "IN_PLAY" or "LIVE" => Live,
+        "PAUSED" or "HT" => HalfTime,
+        "FINISHED" or "FT" or "AFT" or "PEN" or "AGG" or "AWARDED" => Finished,
+        "POSTPONED" or "POSTP" => Postponed,
+        "CANCELLED" or "CANS" => Cancelled,
+        "SUSPENDED" or "INJ" => Suspended,
+        "SCHEDULED" or "TIMED" or "NS" or "PENDING" or "PPL" => Scheduled,
+        _ => Scheduled
+    };
+}
+
+/// <summary>Fixture representation returned by the public API.</summary>
+public sealed record FixtureSummary(
+    int Id,
+    int CompetitionId,
+    string CompetitionName,
+    TeamSummary HomeTeam,
+    TeamSummary AwayTeam,
+    DateTime ScheduledAtUtc,
+    string Status,
+    int? HomeScore,
+    int? AwayScore,
+    IReadOnlyList<BroadcastSummary> Broadcasts);
+
+/// <summary>Page of fixtures with facets used to populate frontend filters.</summary>
+public sealed record FixturePage(
+    IReadOnlyList<FixtureSummary> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    IReadOnlyList<CompetitionSummary> Competitions,
+    IReadOnlyList<string> Languages,
+    IReadOnlyList<string> Qualities);

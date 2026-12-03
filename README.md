@@ -9,6 +9,7 @@ Signal is a self-hostable IPTV discovery platform. Its first usable slice connec
 - Provider add, edit, remove, list, and connection-test API endpoints, plus a web form that previews channel metadata before saving.
 - Provider credentials encrypted with ASP.NET Core Data Protection; channel stream URLs and submitted secrets are excluded from provider-test responses and outgoing HTTP logs.
 - xUnit parser/client and provider API tests, opt-in live-provider checks, and authentication integration tests.
+- Football fixtures from football-data.org, EPG-derived broadcast matching with configurable confidence thresholds, a sports API, and a sports-first web page.
 
 ## Run the API
 
@@ -40,13 +41,34 @@ docker compose --env-file .env.example -f docker-compose.dev.yml up
 
 Open `http://localhost:5173`. The API listens on `http://localhost:5272` and its SQLite file persists in a named volume.
 
-Build and run the production image:
+Run the production image published by CI:
+
+```powershell
+docker compose --env-file .env.example pull
+docker compose --env-file .env.example up -d
+```
+
+Or build it locally:
 
 ```powershell
 docker compose --env-file .env.example up --build -d
 ```
 
-Open `http://localhost:8080`. The single image serves the React app and API; SQLite persists in the `signal-data` volume.
+Open `http://localhost:8080`. The single image serves the React app and API; SQLite persists in the `signal-data` volume. Set `SIGNAL_IMAGE` to point Compose at a different registry or tag.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main`, `v*` tags, and manual dispatch. The test job restores the API, runs `dotnet test`, builds the web client, and validates `docker-compose.yml`. The image job then builds `Dockerfile` with Buildx layer caching and, for every run except pull requests, pushes to GitHub Container Registry:
+
+- `ghcr.io/nattress98/simplarr:latest` on the default branch
+- branch names, short commit SHAs, and `vX.Y.Z` tags for every build
+
+New GHCR packages are private by default. Make the package public in the repository's package settings, or authenticate before pulling:
+
+```powershell
+$env:CR_PAT = 'your-token-with-read-packages'
+$env:CR_PAT | docker login ghcr.io -u Nattress98 --password-stdin
+```
 
 ## Local authentication
 
@@ -69,6 +91,30 @@ Use the same two environment settings before running the Docker Compose command.
 Open the web app and choose **Add provider**. For M3U, enter the full playlist URL. For Xtream, enter the server URL, username, and password. Choose **Test connection** to preview up to five channel names and categories; save is enabled only after a successful test. Saved credentials are encrypted in SQLite and never returned by the provider API. Do not include stream URLs in bug reports or logs.
 
 When authentication is enabled, sign in as the initial administrator to manage providers. With authentication disabled, the instance uses the local shared-workspace model.
+
+## Sports fixtures and broadcasts
+
+Signal imports football fixtures from [football-data.org](https://www.football-data.org/) and matches provider EPG programmes to those fixtures. Set an API key in the process environment (or your secret manager) to enable fixture imports:
+
+```powershell
+$env:Sports__FootballDataApiKey = 'your-football-data-token'
+dotnet run --project src/Signal.Api
+```
+
+Fixtures synchronise in the background every `Sports__SyncIntervalHours` hours (default 6). The Sports page also exposes **Sync fixtures**, which calls `POST /api/v1/sports/sync`. Without a key the endpoint returns `providerConfigured: false` and the page stays empty; no demo fixtures are injected.
+
+Broadcast matching uses the approved weighting for home team (30), away team (30), timing (20), competition (10) and football context (10). Programmes scoring at least `Sports__ProvisionalMatchThreshold` (75) are stored; scores below `Sports__AutoMatchThreshold` (90) are marked as provisional in API responses and the UI.
+
+Sports endpoints under `/api/v1/sports`:
+
+- `GET /competitions` and `GET /competitions/{id}`
+- `GET /teams`, `GET /teams/{id}` and `GET /teams/{id}/fixtures`
+- `GET /fixtures`, `GET /fixtures/live` and `GET /fixtures/{id}`
+- `GET /fixtures/{id}/broadcasts`
+- `GET /search?q=...`
+- `POST /sync`
+
+Sports tables store channel references and programme metadata, never stream URLs. Playback still resolves through `GET /api/v1/channels/{id}/play`, so credentials are not copied into fixture or broadcast responses.
 
 ## Run parser and API tests
 
@@ -107,4 +153,4 @@ If resolution fails, verify the provider's current server/playlist host and that
 
 ## Scope
 
-Provider sync and channel persistence are the next slice. Provider stream URLs are returned to the client only for later playback resolution; Signal must never proxy or relay video.
+Provider sync, channel persistence, playback, and sports fixture/broadcast discovery are implemented. Signal never proxies or relays video; it only resolves a provider stream URL for direct client playback.

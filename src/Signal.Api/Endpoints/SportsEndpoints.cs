@@ -1,0 +1,276 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Signal.Api.Data;
+using Signal.Api.Models.Sports;
+using Signal.Api.Services.Sports;
+
+namespace Signal.Api.Endpoints;
+
+public static class SportsEndpoints
+{
+    public static RouteGroupBuilder MapSportsEndpoints(this IEndpointRouteBuilder endpoints, bool authenticationEnabled)
+    {
+        var group = endpoints.MapGroup("/api/v1/sports").WithTags("Sports");
+        if (authenticationEnabled) group.RequireAuthorization();
+
+        group.MapGet("/competitions", async (
+            string? search, string? region, string? country, int? page, int? pageSize,
+            SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var pageNumber = Math.Max(1, page ?? 1);
+            var limit = Math.Clamp(pageSize ?? 48, 1, 100);
+            var query = db.Competitions.AsNoTracking();
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var pattern = $"%{search.Trim()}%";
+                query = query.Where(item => EF.Functions.Like(item.Name, pattern));
+            }
+            if (!string.IsNullOrWhiteSpace(region)) query = query.Where(item => item.Region == region);
+            if (!string.IsNullOrWhiteSpace(country)) query = query.Where(item => item.Country == country);
+
+            var totalCount = await query.CountAsync(cancellationToken);
+            var items = await query
+                .OrderBy(item => item.Name)
+                .Skip((pageNumber - 1) * limit)
+                .Take(limit)
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .ToListAsync(cancellationToken);
+
+            var regions = await db.Competitions.Where(item => item.Region != null)
+                .Select(item => item.Region!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
+            var countries = await db.Competitions.Where(item => item.Country != null)
+                .Select(item => item.Country!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
+
+            return Results.Ok(new CompetitionPage(items, totalCount, pageNumber, limit, regions, countries));
+        });
+
+        group.MapGet("/competitions/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var competition = await db.Competitions.AsNoTracking()
+                .Where(item => item.Id == id)
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .SingleOrDefaultAsync(cancellationToken);
+            return competition is null ? Results.NotFound() : Results.Ok(competition);
+        });
+
+        group.MapGet("/teams", async (
+            string? search, int? page, int? pageSize,
+            SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var pageNumber = Math.Max(1, page ?? 1);
+            var limit = Math.Clamp(pageSize ?? 48, 1, 100);
+            var query = db.Teams.AsNoTracking();
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var pattern = $"%{search.Trim()}%";
+                query = query.Where(item => EF.Functions.Like(item.Name, pattern) || (item.ShortName != null && EF.Functions.Like(item.ShortName, pattern)));
+            }
+
+            var totalCount = await query.CountAsync(cancellationToken);
+            var items = await query.OrderBy(item => item.Name)
+                .Skip((pageNumber - 1) * limit).Take(limit)
+                .Select(item => new TeamSummary(item.Id, item.Name, item.ShortName, item.LogoUrl, item.Country))
+                .ToListAsync(cancellationToken);
+            return Results.Ok(new TeamPage(items, totalCount, pageNumber, limit));
+        });
+
+        group.MapGet("/teams/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var team = await db.Teams.AsNoTracking().Where(item => item.Id == id)
+                .Select(item => new TeamSummary(item.Id, item.Name, item.ShortName, item.LogoUrl, item.Country))
+                .SingleOrDefaultAsync(cancellationToken);
+            return team is null ? Results.NotFound() : Results.Ok(team);
+        });
+
+        group.MapGet("/teams/{id:int}/fixtures", async (
+            int id, bool? live, int? page, int? pageSize,
+            SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var pageNumber = Math.Max(1, page ?? 1);
+            var limit = Math.Clamp(pageSize ?? 24, 1, 100);
+            var query = FixtureQuery(db)
+                .Where(item => item.HomeTeamId == id || item.AwayTeamId == id);
+            if (live == true) query = query.Where(item => item.Status == FixtureStatus.Live || item.Status == FixtureStatus.HalfTime);
+
+            return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
+        });
+
+        group.MapGet("/fixtures", async (
+            int? competitionId, int? teamId, string? team, string? status, bool? live,
+            DateTime? from, DateTime? to, string? language, string? quality,
+            int? page, int? pageSize, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var pageNumber = Math.Max(1, page ?? 1);
+            var limit = Math.Clamp(pageSize ?? 24, 1, 100);
+            var query = FilterFixtures(db, competitionId, teamId, team, status, live, from, to, language, quality);
+            return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
+        });
+
+        group.MapGet("/fixtures/live", async (
+            string? language, int? page, int? pageSize,
+            SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var pageNumber = Math.Max(1, page ?? 1);
+            var limit = Math.Clamp(pageSize ?? 24, 1, 100);
+            var query = FilterFixtures(db, null, null, null, null, true, null, null, language, null);
+            return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
+        });
+
+        group.MapGet("/fixtures/{id:int}", async (int id, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var fixture = await FixtureQuery(db).SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            return fixture is null ? Results.NotFound() : Results.Ok(ToSummary(fixture, options.Value.AutoMatchThreshold));
+        });
+
+        group.MapGet("/fixtures/{id:int}/broadcasts", async (
+            int id, string? language, string? quality,
+            SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var exists = await db.Fixtures.AnyAsync(item => item.Id == id, cancellationToken);
+            if (!exists) return Results.NotFound();
+
+            var query = db.Broadcasts.AsNoTracking()
+                .Include(item => item.Channel)!.ThenInclude(channel => channel!.Provider)
+                .Where(item => item.FixtureId == id);
+            if (!string.IsNullOrWhiteSpace(language)) query = query.Where(item => item.Channel!.Language == language);
+            if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Channel!.Quality == quality);
+
+            var broadcasts = await query.OrderBy(item => item.Channel!.Name)
+                .ToListAsync(cancellationToken);
+            return Results.Ok(broadcasts.Select(item => ToBroadcast(item, options.Value.AutoMatchThreshold)).ToArray());
+        });
+
+        group.MapGet("/search", async (
+            string? q, int? limit, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
+        {
+            var term = (q ?? "").Trim();
+            var take = Math.Clamp(limit ?? 10, 1, 50);
+            if (term.Length == 0) return Results.Ok(new SportsSearchResult([], [], []));
+
+            var pattern = $"%{term}%";
+            var competitions = await db.Competitions.AsNoTracking()
+                .Where(item => EF.Functions.Like(item.Name, pattern))
+                .OrderBy(item => item.Name).Take(take)
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .ToListAsync(cancellationToken);
+            var teams = await db.Teams.AsNoTracking()
+                .Where(item => EF.Functions.Like(item.Name, pattern) || (item.ShortName != null && EF.Functions.Like(item.ShortName, pattern)))
+                .OrderBy(item => item.Name).Take(take)
+                .Select(item => new TeamSummary(item.Id, item.Name, item.ShortName, item.LogoUrl, item.Country))
+                .ToListAsync(cancellationToken);
+            var fixtures = await FixtureQuery(db)
+                .Where(item => EF.Functions.Like(item.HomeTeam!.Name, pattern) || EF.Functions.Like(item.AwayTeam!.Name, pattern) || EF.Functions.Like(item.Competition!.Name, pattern))
+                .OrderBy(item => item.ScheduledAtUtc).Take(take)
+                .ToListAsync(cancellationToken);
+
+            return Results.Ok(new SportsSearchResult(competitions, teams, fixtures.Select(item => ToSummary(item, options.Value.AutoMatchThreshold)).ToArray()));
+        });
+
+        group.MapPost("/sync", async (
+            SportsSyncRequest? request, SportsSyncService sync, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var result = request is { FromUtc: not null, ToUtc: not null }
+                    ? await sync.SyncAsync(request.FromUtc.Value, request.ToUtc.Value, cancellationToken)
+                    : await sync.SyncAsync(cancellationToken);
+                return Results.Ok(result);
+            }
+            catch (SportsProviderException exception)
+            {
+                return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+            }
+        });
+
+        return group;
+    }
+
+    private static IQueryable<Fixture> FixtureQuery(SignalDbContext db) => db.Fixtures
+        .AsNoTracking()
+        .Include(item => item.Competition)
+        .Include(item => item.HomeTeam)
+        .Include(item => item.AwayTeam)
+        .Include(item => item.Broadcasts).ThenInclude(broadcast => broadcast.Channel)!.ThenInclude(channel => channel!.Provider);
+
+    private static IQueryable<Fixture> FilterFixtures(
+        SignalDbContext db, int? competitionId, int? teamId, string? team, string? status, bool? live,
+        DateTime? from, DateTime? to, string? language, string? quality)
+    {
+        var query = FixtureQuery(db);
+        if (competitionId.HasValue) query = query.Where(item => item.CompetitionId == competitionId.Value);
+        if (teamId.HasValue) query = query.Where(item => item.HomeTeamId == teamId.Value || item.AwayTeamId == teamId.Value);
+        if (!string.IsNullOrWhiteSpace(team))
+        {
+            var pattern = $"%{team.Trim()}%";
+            query = query.Where(item => EF.Functions.Like(item.HomeTeam!.Name, pattern) || EF.Functions.Like(item.AwayTeam!.Name, pattern));
+        }
+        if (live == true) query = query.Where(item => item.Status == FixtureStatus.Live || item.Status == FixtureStatus.HalfTime);
+        else if (!string.IsNullOrWhiteSpace(status)) query = query.Where(item => item.Status == status);
+        if (!string.IsNullOrWhiteSpace(language)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Language == language));
+        if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Quality == quality));
+
+        var start = from ?? (to.HasValue ? (DateTime?)null : DateTime.UtcNow.AddHours(-3));
+        var end = to ?? (from.HasValue ? (DateTime?)null : DateTime.UtcNow.AddDays(14));
+        if (start.HasValue) query = query.Where(item => item.ScheduledAtUtc >= start.Value);
+        if (end.HasValue) query = query.Where(item => item.ScheduledAtUtc <= end.Value);
+        return query.OrderBy(item => item.ScheduledAtUtc);
+    }
+
+    private static async Task<FixturePage> PageAsync(
+        IQueryable<Fixture> query, int pageNumber, int limit, SignalDbContext db, int autoMatchThreshold, CancellationToken cancellationToken)
+    {
+        var totalCount = await query.CountAsync(cancellationToken);
+        var fixtures = await query.Skip((pageNumber - 1) * limit).Take(limit).ToListAsync(cancellationToken);
+
+        var competitions = await db.Competitions.AsNoTracking().OrderBy(item => item.Name)
+            .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+            .ToListAsync(cancellationToken);
+        var languages = await db.Channels.AsNoTracking().Where(item => item.IsAvailable && item.Language != null)
+            .Select(item => item.Language!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
+        var qualities = await db.Channels.AsNoTracking().Where(item => item.IsAvailable && item.Quality != null)
+            .Select(item => item.Quality!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
+
+        return new FixturePage(fixtures.Select(item => ToSummary(item, autoMatchThreshold)).ToArray(), totalCount, pageNumber, limit, competitions, languages, qualities);
+    }
+
+    private static FixtureSummary ToSummary(Fixture fixture, int autoMatchThreshold) => new(
+        fixture.Id,
+        fixture.CompetitionId,
+        fixture.Competition?.Name ?? "",
+        ToTeam(fixture.HomeTeam, fixture.HomeTeamId),
+        ToTeam(fixture.AwayTeam, fixture.AwayTeamId),
+        fixture.ScheduledAtUtc,
+        fixture.Status,
+        fixture.HomeScore,
+        fixture.AwayScore,
+        fixture.Broadcasts
+            .Where(broadcast => broadcast.Channel is not null)
+            .OrderBy(broadcast => broadcast.Channel!.Name)
+            .Select(broadcast => ToBroadcast(broadcast, autoMatchThreshold))
+            .ToArray());
+
+    private static TeamSummary ToTeam(Team? team, int id) =>
+        team is null ? new TeamSummary(id, "TBC", null, null, null) : new TeamSummary(team.Id, team.Name, team.ShortName, team.LogoUrl, team.Country);
+
+    private static BroadcastSummary ToBroadcast(Broadcast broadcast, int autoMatchThreshold) => new(
+        broadcast.Id,
+        broadcast.ChannelId,
+        broadcast.Channel?.ProviderId ?? 0,
+        broadcast.Channel?.Provider?.Name ?? "",
+        broadcast.Channel?.Name ?? "Unknown channel",
+        broadcast.Channel?.LogoUrl,
+        broadcast.Channel?.Category,
+        broadcast.Channel?.Language,
+        broadcast.Channel?.Quality,
+        broadcast.ProgrammeTitle,
+        broadcast.StartUtc,
+        broadcast.EndUtc,
+        broadcast.MatchConfidence,
+        broadcast.MatchConfidence < autoMatchThreshold);
+
+    public sealed record SportsSyncRequest(DateTime? FromUtc, DateTime? ToUtc);
+    public sealed record SportsSearchResult(
+        IReadOnlyList<CompetitionSummary> Competitions,
+        IReadOnlyList<TeamSummary> Teams,
+        IReadOnlyList<FixtureSummary> Fixtures);
+}

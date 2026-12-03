@@ -11,10 +11,18 @@ public static partial class XmlTvParser
     [GeneratedRegex(@" ([+-]\d{2})(\d{2})$", RegexOptions.CultureInvariant)]
     private static partial Regex CompactOffset();
 
-    public static async Task<IReadOnlyList<EpgProgram>> ParseAsync(Stream xml, string? channelId = null, DateTimeOffset? now = null, CancellationToken cancellationToken = default)
+    public static async Task<IReadOnlyList<EpgProgram>> ParseAsync(
+        Stream xml,
+        string? channelId = null,
+        DateTimeOffset? now = null,
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? untilUtc = null)
     {
         ArgumentNullException.ThrowIfNull(xml);
         var current = now ?? DateTimeOffset.UtcNow;
+        var windowStart = (fromUtc ?? current.AddHours(-2)).UtcDateTime;
+        var windowEnd = (untilUtc ?? current.AddHours(24)).UtcDateTime;
         var settings = new XmlReaderSettings { Async = true, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreWhitespace = true };
         using var reader = XmlReader.Create(xml, settings);
         var programs = new List<EpgProgram>();
@@ -25,7 +33,7 @@ public static partial class XmlTvParser
             var id = reader.GetAttribute("channel");
             var start = ParseTime(reader.GetAttribute("start"));
             var stop = ParseTime(reader.GetAttribute("stop"));
-            if (id is null || (channelId is not null && !StringComparer.Ordinal.Equals(id, channelId)) || start is null || stop is null || stop <= current.AddHours(-2) || start >= current.AddHours(24))
+            if (id is null || (channelId is not null && !StringComparer.Ordinal.Equals(id, channelId)) || start is null || stop is null || stop.Value.UtcDateTime <= windowStart || start.Value.UtcDateTime >= windowEnd)
             {
                 reader.Skip();
                 continue;

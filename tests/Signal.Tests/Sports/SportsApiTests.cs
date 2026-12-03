@@ -1,0 +1,237 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Signal.Api.Data;
+using Signal.Api.Models;
+using Signal.Api.Models.Sports;
+using Signal.Api.Services.Sports;
+
+namespace Signal.Tests.Sports;
+
+public sealed class SportsApiTests
+{
+    [Fact]
+    public async Task SyncsFixturesAndMatchesEpgBroadcastsIdempotently()
+    {
+        await using var factory = new SportsApiFactory();
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+
+        var sync = await client.PostAsync("/api/v1/sports/sync", null);
+        Assert.Equal(HttpStatusCode.OK, sync.StatusCode);
+        var syncResult = await sync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(syncResult.GetProperty("providerConfigured").GetBoolean());
+        Assert.Equal(1, syncResult.GetProperty("fixtureCount").GetInt32());
+        Assert.Equal(1, syncResult.GetProperty("broadcastCount").GetInt32());
+
+        var page = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.Equal(1, page.GetProperty("totalCount").GetInt32());
+        var fixture = page.GetProperty("items")[0];
+        Assert.Equal("Liverpool FC", fixture.GetProperty("homeTeam").GetProperty("name").GetString());
+        Assert.Equal("Manchester United FC", fixture.GetProperty("awayTeam").GetProperty("name").GetString());
+        var broadcast = Assert.Single(fixture.GetProperty("broadcasts").EnumerateArray());
+        Assert.Equal("Sky Sports Main Event", broadcast.GetProperty("channelName").GetString());
+        Assert.Equal("English", broadcast.GetProperty("language").GetString());
+        Assert.Equal("HD", broadcast.GetProperty("quality").GetString());
+        Assert.Equal(100, broadcast.GetProperty("matchConfidence").GetInt32());
+        Assert.False(broadcast.GetProperty("isProvisional").GetBoolean());
+        Assert.DoesNotContain("streamUrl", page.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        var fixtureId = fixture.GetProperty("id").GetInt32();
+        var english = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts?language=English");
+        Assert.Single(english.EnumerateArray());
+        var french = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts?language=French");
+        Assert.Empty(french.EnumerateArray());
+
+        var secondSync = await client.PostAsync("/api/v1/sports/sync", null);
+        Assert.Equal(HttpStatusCode.OK, secondSync.StatusCode);
+        var secondResult = await secondSync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, secondResult.GetProperty("fixtureCount").GetInt32());
+        Assert.Equal(1, secondResult.GetProperty("broadcastCount").GetInt32());
+
+        var after = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.Equal(1, after.GetProperty("totalCount").GetInt32());
+        Assert.Single(after.GetProperty("items")[0].GetProperty("broadcasts").EnumerateArray());
+
+        var teamFixtures = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/teams/{fixture.GetProperty("homeTeam").GetProperty("id").GetInt32()}/fixtures");
+        Assert.Equal(1, teamFixtures.GetProperty("totalCount").GetInt32());
+
+        var competitions = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/competitions");
+        Assert.Equal("Premier League", competitions.GetProperty("items")[0].GetProperty("name").GetString());
+
+        var search = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/search?q=Liverpool");
+        Assert.Equal(1, search.GetProperty("teams").GetArrayLength());
+        Assert.Equal(1, search.GetProperty("fixtures").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task LiveAndLanguageFiltersUseFixtureStatusAndBroadcastMetadata()
+    {
+        await using var factory = new SportsApiFactory(live: true);
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await client.PostAsync("/api/v1/sports/sync", null);
+
+        var live = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures/live");
+        Assert.Equal(1, live.GetProperty("totalCount").GetInt32());
+        Assert.Equal("Live", live.GetProperty("items")[0].GetProperty("status").GetString());
+
+        var german = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?language=German");
+        Assert.Equal(0, german.GetProperty("totalCount").GetInt32());
+        var english = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?language=English&quality=HD");
+        Assert.Equal(1, english.GetProperty("totalCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task SyncReportsWhenNoProviderIsConfigured()
+    {
+        await using var factory = new SportsApiFactory(configured: false);
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync("/api/v1/sports/sync", null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(result.GetProperty("providerConfigured").GetBoolean());
+        Assert.Equal(0, result.GetProperty("fixtureCount").GetInt32());
+    }
+
+    private static async Task SeedChannelAsync(SportsApiFactory factory)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
+        var provider = new IptvProvider
+        {
+            Name = "Test IPTV",
+            Type = "m3u",
+            ProtectedCredentials = "unused",
+            CreatedAtUtc = DateTime.UtcNow
+        };
+        db.Providers.Add(provider);
+        await db.SaveChangesAsync();
+        db.Channels.Add(new LiveChannel
+        {
+            ProviderId = provider.Id,
+            SyncKey = "sports-test",
+            ExternalId = "sports-1",
+            OriginalName = "Sky Sports Main Event",
+            Name = "Sky Sports Main Event",
+            Category = "Sports",
+            Language = "English",
+            Quality = "HD",
+            EpgChannelId = "sports.uk",
+            SearchText = "sky sports main event sports",
+            ProtectedStreamUrl = "unused",
+            IsAvailable = true,
+            LastSeenAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private sealed class SportsTestData
+    {
+        public DateTime Kickoff { get; } = DateTime.UtcNow.AddHours(2);
+        public bool Live { get; init; }
+        public bool Configured { get; init; } = true;
+    }
+
+    private sealed class FakeSportsDataProvider(SportsTestData data) : ISportsDataProvider
+    {
+        public bool IsConfigured => data.Configured;
+
+        public Task<SportsDataSnapshot> GetSnapshotAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
+        {
+            var snapshot = new SportsDataSnapshot(
+                [new ExternalCompetition("test:comp", "Premier League", "PL", "England", "Europe", null)],
+                [
+                    new ExternalTeam("test:home", "Liverpool FC", "Liverpool", null, "England"),
+                    new ExternalTeam("test:away", "Manchester United FC", "Man United", null, "England")
+                ],
+                [
+                    new ExternalFixture(
+                        "test:fixture", "test:comp", "test:home", "test:away", data.Kickoff,
+                        data.Live ? FixtureStatus.Live : FixtureStatus.Scheduled,
+                        data.Live ? 1 : null, data.Live ? 0 : null)
+                ]);
+            return Task.FromResult(snapshot);
+        }
+    }
+
+    private sealed class FakeEpgCatalog(SignalDbContext db, SportsTestData data) : IProviderEpgCatalog
+    {
+        public async Task<IReadOnlyList<ChannelProgramme>> GetSportsProgrammesAsync(
+            DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
+        {
+            var channel = await db.Channels.FirstAsync(cancellationToken);
+            var programme = new EpgProgram(
+                "sports.uk",
+                "Premier League: Liverpool vs Manchester United",
+                "Live football coverage",
+                new DateTimeOffset(data.Kickoff, TimeSpan.Zero),
+                new DateTimeOffset(data.Kickoff.AddHours(2), TimeSpan.Zero),
+                false);
+            return [new ChannelProgramme(channel, programme)];
+        }
+    }
+
+    private sealed class SportsApiFactory(bool live = false, bool configured = true) : WebApplicationFactory<Program>
+    {
+        public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-sports-{Guid.NewGuid():N}.db");
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Testing");
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:Path"] = DatabasePath,
+                ["Authentication:Enabled"] = "false",
+                ["Sports:BackgroundSyncEnabled"] = "false"
+            }));
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<SignalDbContext>();
+                services.RemoveAll<DbContextOptions<SignalDbContext>>();
+                services.AddDbContext<SignalDbContext>(options => options.UseSqlite($"Data Source={DatabasePath}"));
+                services.RemoveAll<IHostedService>();
+                services.RemoveAll<ISportsDataProvider>();
+                services.RemoveAll<IProviderEpgCatalog>();
+                services.AddSingleton(new SportsTestData { Live = live, Configured = configured });
+                services.AddSingleton<ISportsDataProvider, FakeSportsDataProvider>();
+                services.AddScoped<IProviderEpgCatalog, FakeEpgCatalog>();
+            });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) Cleanup();
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-shm", "-wal" })
+                if (File.Exists(DatabasePath + suffix)) File.Delete(DatabasePath + suffix);
+            var keys = Path.Combine(Path.GetDirectoryName(DatabasePath)!, Path.GetFileNameWithoutExtension(DatabasePath) + "-keys");
+            if (Directory.Exists(keys))
+            {
+                foreach (var file in Directory.GetFiles(keys, "*", SearchOption.TopDirectoryOnly)) File.Delete(file);
+                Directory.Delete(keys);
+            }
+        }
+    }
+}

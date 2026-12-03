@@ -4,10 +4,12 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using System.Threading.RateLimiting;
 using Signal.Api.Endpoints;
+using Signal.Api.Models.Sports;
 using Signal.Api.Data;
 using Signal.Api.Models;
 using Signal.Api.Services.Authentication;
 using Signal.Api.Services.Providers;
+using Signal.Api.Services.Sports;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
@@ -22,6 +24,10 @@ builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(p
 builder.Services.AddHttpClient("providers", client => client.Timeout = TimeSpan.FromSeconds(45))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli })
     .RemoveAllLoggers();
+builder.Services.AddHttpClient("sports", client => client.Timeout = TimeSpan.FromSeconds(30))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate })
+    .RemoveAllLoggers();
+builder.Services.Configure<SportsOptions>(builder.Configuration.GetSection(SportsOptions.SectionName));
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
     options.User.RequireUniqueEmail = true;
@@ -38,6 +44,11 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     .AddSignInManager();
 builder.Services.AddScoped<AuthTokenService>();
 builder.Services.AddScoped<Signal.Api.Services.Providers.ProviderSyncService>();
+builder.Services.AddSingleton<ISportsDataProvider, FootballDataApi>();
+builder.Services.AddSingleton<SportsBroadcastMatcher>();
+builder.Services.AddScoped<IProviderEpgCatalog, ProviderEpgCatalog>();
+builder.Services.AddScoped<SportsSyncService>();
+builder.Services.AddHostedService<SportsSyncBackgroundService>();
 builder.Services.AddAuthentication("SignalBearer")
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, AccessTokenAuthenticationHandler>("SignalBearer", _ => { });
 builder.Services.AddAuthorization(options =>
@@ -130,6 +141,7 @@ app.MapGet("/api/v1/installation", async (SignalDbContext db, CancellationToken 
 app.MapAuthEndpoints();
 app.MapProviderEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
 app.MapChannelEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
+app.MapSportsEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
 if (servesWebClient) app.MapFallbackToFile("index.html");
 app.Run();
 

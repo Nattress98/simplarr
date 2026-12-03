@@ -3,6 +3,8 @@ import './App.css'
 import './auth.css'
 import './providers.css'
 import './live.css'
+import './sports.css'
+import SportPage, { type SportsBroadcast } from './sports'
 
 type Installation = {
   name: string
@@ -13,7 +15,7 @@ type Installation = {
 type ApiState = 'loading' | 'connected' | 'offline'
 type AuthScreen = 'off' | 'setup' | 'login' | 'register' | 'authenticated'
 type TokenResponse = { accessToken: string; email: string }
-type AppPage = 'home' | 'live' | 'guide'
+type AppPage = 'home' | 'sports' | 'live' | 'guide'
 type Provider = { id: number; name: string; type: 'm3u' | 'xtream'; createdAtUtc: string; lastTestedAtUtc: string | null; lastSyncedAtUtc: string | null; lastChannelCount: number | null }
 type ProviderDraft = { name: string; type: 'm3u' | 'xtream'; url: string; username: string; password: string }
 type ProviderTest = { channelCount: number; channels: { name: string; category: string | null; language: string | null }[] }
@@ -40,7 +42,7 @@ function App() {
   const [providerError, setProviderError] = useState('')
   const [providerMessage, setProviderMessage] = useState('')
   const [providerBusy, setProviderBusy] = useState(false)
-  const [appPage, setAppPage] = useState<AppPage>(() => window.location.hash === '#live' ? 'live' : window.location.hash === '#guide' ? 'guide' : 'home')
+  const [appPage, setAppPage] = useState<AppPage>(() => window.location.hash === '#sports' ? 'sports' : window.location.hash === '#live' ? 'live' : window.location.hash === '#guide' ? 'guide' : 'home')
   const [channelPage, setChannelPage] = useState<LiveChannelPage>({ items: [], totalCount: 0, page: 1, pageSize: 100, categories: [], languages: [], qualities: [] })
   const [channelSearch, setChannelSearch] = useState('')
   const [channelCategory, setChannelCategory] = useState('')
@@ -140,6 +142,19 @@ function App() {
     return () => { active = false }
   }, [])
 
+  useEffect(() => {
+    if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports') && (authScreen !== 'off' && authScreen !== 'authenticated')) {
+      setAppPage('home')
+      window.history.replaceState(null, '', '#home')
+      return
+    }
+    if (appPage === 'sports' && apiState !== 'connected' && apiState !== 'loading') {
+      setAppPage('home')
+      window.history.replaceState(null, '', '#home')
+      return
+    }
+  }, [appPage, authScreen, apiState])
+
   const register = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAuthBusy(true)
@@ -222,6 +237,18 @@ function App() {
     window.history.replaceState(null, '', '#home')
   }
 
+  const navigateSports = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      window.history.replaceState(null, '', '#home')
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setAppPage('sports')
+    window.history.replaceState(null, '', '#sports')
+  }
+
   const navigateLive = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     if (authScreen !== 'off' && authScreen !== 'authenticated') {
@@ -277,6 +304,27 @@ function App() {
   const playChannel = (channel: LiveChannel) => {
     setPlayingChannel(channel)
     window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const playSportsBroadcast = (broadcast: SportsBroadcast) => {
+    playChannel({
+      id: broadcast.channelId,
+      providerId: broadcast.providerId,
+      providerName: broadcast.providerName,
+      name: broadcast.channelName,
+      originalName: broadcast.channelName,
+      logoUrl: broadcast.logoUrl,
+      category: broadcast.category,
+      language: broadcast.language,
+      quality: broadcast.quality,
+      country: null,
+      channelNumber: null,
+      epgChannelId: null,
+      isFavorite: false,
+      lastSeenAtUtc: new Date().toISOString()
+    })
+    setAppPage('live')
+    window.history.replaceState(null, '', '#live')
   }
 
   const openGuide = (channel: LiveChannel) => {
@@ -417,7 +465,7 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="/" aria-label="Signal home"><span className="brand-mark">S</span><span>SIGNAL</span></a>
-        <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a href="#sports">Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
+        <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a className={appPage === 'sports' ? 'active' : ''} href="#sports" onClick={navigateSports}>Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
         <div className="profile" aria-label="Local installation">{installation?.name ?? 'Local'}</div>
       </header>
       {appPage === 'home' && <><section className="hero" id="home">
@@ -466,7 +514,7 @@ function App() {
             <button type="button" className="text-button" onClick={() => editProvider(provider)}>Edit</button>
             <button type="button" className="text-button remove-provider" onClick={() => void deleteProvider(provider)}>Remove</button>
           </article>)}
-          {!providerFormOpen && providers.length === 0 && <div className="provider-empty-state"><strong>No providers connected</strong><span>Choose “Add provider” to test a playlist or Xtream account.</span></div>}
+          {!providerFormOpen && providers.length === 0 && <div className="provider-empty-state"><strong>No providers connected</strong><span>Choose "Add provider" to test a playlist or Xtream account.</span></div>}
           {providerFormOpen && <form className="provider-form" onSubmit={testProvider}>
             <div className="provider-form-heading"><div><p className="eyebrow">{editingProviderId ? 'EDIT PROVIDER' : 'NEW PROVIDER'}</p><h3>{editingProviderId ? 'Update connection' : 'Connect your IPTV'}</h3></div></div>
             <div className="provider-fields">
@@ -484,6 +532,7 @@ function App() {
           {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
         </div>}
       </section></>}
+      {appPage === 'sports' && <SportPage accessToken={accessToken} onPlay={playSportsBroadcast} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
         {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
         <div className="live-filters" aria-label="Filter channels">
