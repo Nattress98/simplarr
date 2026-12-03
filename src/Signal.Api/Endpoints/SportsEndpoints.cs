@@ -97,12 +97,12 @@ public static class SportsEndpoints
 
         group.MapGet("/fixtures", async (
             int? competitionId, int? teamId, string? team, string? status, bool? live,
-            DateTime? from, DateTime? to, string? language, string? quality,
+            DateTime? date, DateTime? from, DateTime? to, string? language, string? quality,
             int? page, int? pageSize, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
         {
             var pageNumber = Math.Max(1, page ?? 1);
             var limit = Math.Clamp(pageSize ?? 24, 1, 100);
-            var query = FilterFixtures(db, competitionId, teamId, team, status, live, from, to, language, quality);
+            var query = FilterFixtures(db, competitionId, teamId, team, status, live, date, from, to, language, quality);
             return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
         });
 
@@ -112,7 +112,10 @@ public static class SportsEndpoints
         {
             var pageNumber = Math.Max(1, page ?? 1);
             var limit = Math.Clamp(pageSize ?? 24, 1, 100);
-            var query = FilterFixtures(db, null, null, null, null, true, null, null, language, null);
+            var query = FilterFixtures(
+                db, null, null, null, null, true, null,
+                DateTime.UtcNow.Date.AddDays(-1), DateTime.UtcNow.Date.AddDays(2),
+                language, null);
             return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
         });
 
@@ -171,9 +174,11 @@ public static class SportsEndpoints
         {
             try
             {
-                var result = request is { FromUtc: not null, ToUtc: not null }
-                    ? await sync.SyncAsync(request.FromUtc.Value, request.ToUtc.Value, cancellationToken)
-                    : await sync.SyncAsync(cancellationToken);
+                var result = request?.Date is { } date
+                    ? await sync.SyncAsync(date.Date, date.Date.AddDays(1), cancellationToken)
+                    : request is { FromUtc: not null, ToUtc: not null }
+                        ? await sync.SyncAsync(request.FromUtc.Value, request.ToUtc.Value, cancellationToken)
+                        : await sync.SyncAsync(cancellationToken);
                 return Results.Ok(result);
             }
             catch (SportsProviderException exception)
@@ -194,7 +199,7 @@ public static class SportsEndpoints
 
     private static IQueryable<Fixture> FilterFixtures(
         SignalDbContext db, int? competitionId, int? teamId, string? team, string? status, bool? live,
-        DateTime? from, DateTime? to, string? language, string? quality)
+        DateTime? date, DateTime? from, DateTime? to, string? language, string? quality)
     {
         var query = FixtureQuery(db);
         if (competitionId.HasValue) query = query.Where(item => item.CompetitionId == competitionId.Value);
@@ -209,10 +214,20 @@ public static class SportsEndpoints
         if (!string.IsNullOrWhiteSpace(language)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Language == language));
         if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Quality == quality));
 
-        var start = from ?? (to.HasValue ? (DateTime?)null : DateTime.UtcNow.AddHours(-3));
-        var end = to ?? (from.HasValue ? (DateTime?)null : DateTime.UtcNow.AddDays(14));
-        if (start.HasValue) query = query.Where(item => item.ScheduledAtUtc >= start.Value);
-        if (end.HasValue) query = query.Where(item => item.ScheduledAtUtc <= end.Value);
+        // A single UTC day is the default view; date and from/to are half-open ranges.
+        if (date.HasValue)
+        {
+            var dayStart = date.Value.Date;
+            var dayEnd = dayStart.AddDays(1);
+            query = query.Where(item => item.ScheduledAtUtc >= dayStart && item.ScheduledAtUtc < dayEnd);
+        }
+        else
+        {
+            var start = from ?? (to.HasValue ? (DateTime?)null : DateTime.UtcNow.Date);
+            var end = to ?? (from.HasValue ? (DateTime?)null : DateTime.UtcNow.Date.AddDays(1));
+            if (start.HasValue) query = query.Where(item => item.ScheduledAtUtc >= start.Value);
+            if (end.HasValue) query = query.Where(item => item.ScheduledAtUtc < end.Value);
+        }
         return query.OrderBy(item => item.ScheduledAtUtc);
     }
 
@@ -268,7 +283,7 @@ public static class SportsEndpoints
         broadcast.MatchConfidence,
         broadcast.MatchConfidence < autoMatchThreshold);
 
-    public sealed record SportsSyncRequest(DateTime? FromUtc, DateTime? ToUtc);
+    public sealed record SportsSyncRequest(DateTime? FromUtc, DateTime? ToUtc, DateTime? Date);
     public sealed record SportsSearchResult(
         IReadOnlyList<CompetitionSummary> Competitions,
         IReadOnlyList<TeamSummary> Teams,

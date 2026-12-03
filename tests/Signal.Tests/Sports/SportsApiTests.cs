@@ -91,6 +91,42 @@ public sealed class SportsApiTests
     }
 
     [Fact]
+    public async Task FixturesDefaultToTodayAndSupportDayPaging()
+    {
+        var extraKickoff = DateTime.UtcNow.Date.AddDays(2).AddHours(18);
+        await using var factory = new SportsApiFactory(extraKickoff: extraKickoff);
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await client.PostAsync("/api/v1/sports/sync", null);
+
+        var today = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.Equal(1, today.GetProperty("totalCount").GetInt32());
+        Assert.Equal(DateTime.UtcNow.Date, today.GetProperty("items")[0].GetProperty("scheduledAtUtc").GetDateTime().Date);
+
+        var later = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures?date={extraKickoff:yyyy-MM-dd}");
+        Assert.Equal(1, later.GetProperty("totalCount").GetInt32());
+        Assert.Equal(extraKickoff, later.GetProperty("items")[0].GetProperty("scheduledAtUtc").GetDateTime());
+
+        var empty = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures?date={DateTime.UtcNow.Date.AddDays(1):yyyy-MM-dd}");
+        Assert.Equal(0, empty.GetProperty("totalCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task SyncWithDateFetchesThatSingleDay()
+    {
+        await using var factory = new SportsApiFactory();
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+
+        var response = await client.PostAsJsonAsync("/api/v1/sports/sync", new { date = "2026-12-10" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var data = factory.Services.GetRequiredService<SportsTestData>();
+        Assert.Equal(new DateTime(2026, 12, 10), data.LastFromUtc);
+        Assert.Equal(new DateTime(2026, 12, 11), data.LastToUtc);
+    }
+
+    [Fact]
     public async Task SyncReportsWhenNoProviderIsConfigured()
     {
         await using var factory = new SportsApiFactory(configured: false);
@@ -138,9 +174,12 @@ public sealed class SportsApiTests
 
     private sealed class SportsTestData
     {
-        public DateTime Kickoff { get; } = DateTime.UtcNow.AddHours(2);
+        public DateTime Kickoff { get; } = DateTime.UtcNow.Date.AddHours(20);
+        public DateTime? ExtraKickoff { get; init; }
         public bool Live { get; init; }
         public bool Configured { get; init; } = true;
+        public DateTime? LastFromUtc { get; set; }
+        public DateTime? LastToUtc { get; set; }
     }
 
     private sealed class FakeSportsDataProvider(SportsTestData data) : ISportsDataProvider
@@ -149,19 +188,27 @@ public sealed class SportsApiTests
 
         public Task<SportsDataSnapshot> GetSnapshotAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
         {
-            var snapshot = new SportsDataSnapshot(
+            data.LastFromUtc = fromUtc;
+            data.LastToUtc = toUtc;
+            var fixtures = new List<ExternalFixture>
+            {
+                new(
+                    "test:fixture", "test:comp", "test:home", "test:away", data.Kickoff,
+                    data.Live ? FixtureStatus.Live : FixtureStatus.Scheduled,
+                    data.Live ? 1 : null, data.Live ? 0 : null)
+            };
+            if (data.ExtraKickoff is { } extra)
+                fixtures.Add(new ExternalFixture(
+                    "test:extra", "test:comp", "test:home", "test:away", extra,
+                    FixtureStatus.Scheduled, null, null));
+
+            return Task.FromResult(new SportsDataSnapshot(
                 [new ExternalCompetition("test:comp", "Premier League", "PL", "England", "Europe", null)],
                 [
                     new ExternalTeam("test:home", "Liverpool FC", "Liverpool", null, "England"),
                     new ExternalTeam("test:away", "Manchester United FC", "Man United", null, "England")
                 ],
-                [
-                    new ExternalFixture(
-                        "test:fixture", "test:comp", "test:home", "test:away", data.Kickoff,
-                        data.Live ? FixtureStatus.Live : FixtureStatus.Scheduled,
-                        data.Live ? 1 : null, data.Live ? 0 : null)
-                ]);
-            return Task.FromResult(snapshot);
+                fixtures));
         }
     }
 
@@ -182,7 +229,7 @@ public sealed class SportsApiTests
         }
     }
 
-    private sealed class SportsApiFactory(bool live = false, bool configured = true) : WebApplicationFactory<Program>
+    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null) : WebApplicationFactory<Program>
     {
         public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-sports-{Guid.NewGuid():N}.db");
 
@@ -203,7 +250,7 @@ public sealed class SportsApiTests
                 services.RemoveAll<IHostedService>();
                 services.RemoveAll<ISportsDataProvider>();
                 services.RemoveAll<IProviderEpgCatalog>();
-                services.AddSingleton(new SportsTestData { Live = live, Configured = configured });
+                services.AddSingleton(new SportsTestData { Live = live, Configured = configured, ExtraKickoff = extraKickoff });
                 services.AddSingleton<ISportsDataProvider, FakeSportsDataProvider>();
                 services.AddScoped<IProviderEpgCatalog, FakeEpgCatalog>();
             });

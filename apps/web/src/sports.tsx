@@ -67,12 +67,35 @@ type SyncResult = {
   syncedAtUtc: string
 }
 
-const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 24, competitions: [], languages: [], qualities: [] }
+const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 100, competitions: [], languages: [], qualities: [] }
 const statuses = ['Scheduled', 'Live', 'Half-time', 'Finished', 'Postponed', 'Cancelled', 'Suspended']
 
-function formatDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Date TBC' : date.toLocaleString([], { weekday: 'short', dateStyle: 'medium', timeStyle: 'short' })
+function utcDateKey(date = new Date()) {
+  return date.toISOString().slice(0, 10)
+}
+
+function addDays(key: string, days: number) {
+  const date = new Date(`${key}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+function dayLabel(key: string) {
+  const today = utcDateKey()
+  if (key === today) return 'Today'
+  if (key === addDays(today, 1)) return 'Tomorrow'
+  if (key === addDays(today, -1)) return 'Yesterday'
+  const date = new Date(`${key}T12:00:00Z`)
+  return Number.isNaN(date.getTime())
+    ? key
+    : date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
+}
+
+function daySubLabel(key: string) {
+  const date = new Date(`${key}T12:00:00Z`)
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 function formatTime(value: string) {
@@ -89,9 +112,15 @@ function statusClass(status: string) {
   return 'scheduled'
 }
 
-function confidenceLabel(broadcast: SportsBroadcast) {
-  if (!broadcast.isProvisional) return 'Confirmed'
-  return broadcast.matchConfidence >= 75 ? 'Likely' : 'Possible'
+function statusLabel(status: string) {
+  const value = status.toLocaleLowerCase()
+  if (value === 'half-time') return 'HT'
+  if (value === 'finished') return 'FT'
+  if (value === 'live') return 'Live'
+  if (value === 'postponed') return 'Postponed'
+  if (value === 'cancelled') return 'Cancelled'
+  if (value === 'suspended') return 'Suspended'
+  return ''
 }
 
 function TeamBadge({ team }: { team: TeamSummary }) {
@@ -102,9 +131,18 @@ function TeamBadge({ team }: { team: TeamSummary }) {
   </span>
 }
 
+function broadcastTitle(broadcast: SportsBroadcast) {
+  const parts = [broadcast.channelName, broadcast.programmeTitle, broadcast.language, broadcast.quality]
+    .filter((part): part is string => Boolean(part))
+  const confidence = broadcast.isProvisional
+    ? `Possible match (${broadcast.matchConfidence}%)`
+    : `Confirmed match (${broadcast.matchConfidence}%)`
+  return `${parts.join(' · ')} — ${confidence}`
+}
+
 function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broadcast: SportsBroadcast) => void }) {
   const [page, setPage] = useState<FixturePage>(emptyPage)
-  const [pageNumber, setPageNumber] = useState(1)
+  const [day, setDay] = useState(() => utcDateKey())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [reloadVersion, setReloadVersion] = useState(0)
@@ -126,7 +164,7 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
     const timer = window.setTimeout(async () => {
       setLoading(true)
       setError('')
-      const params = new URLSearchParams({ page: String(pageNumber), pageSize: '24' })
+      const params = new URLSearchParams({ date: day, pageSize: '100' })
       if (competitionId) params.set('competitionId', competitionId)
       if (team.trim()) params.set('team', team.trim())
       if (status) params.set('status', status)
@@ -145,14 +183,18 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
       }
     }, team ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [pageNumber, competitionId, team, status, language, quality, headers, reloadVersion])
+  }, [day, competitionId, team, status, language, quality, headers, reloadVersion])
 
   const sync = async () => {
     setSyncing(true)
     setSyncMessage('')
     setSyncError('')
     try {
-      const response = await fetch('/api/v1/sports/sync', { method: 'POST', headers })
+      const response = await fetch('/api/v1/sports/sync', {
+        method: 'POST',
+        headers: { ...(headers ?? {}), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: day })
+      })
       if (!response.ok) {
         const problem = await response.json().catch(() => null) as { detail?: string; title?: string } | null
         throw new Error(problem?.detail ?? problem?.title ?? 'Could not synchronise fixtures.')
@@ -161,7 +203,7 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
       if (!result.providerConfigured) {
         setSyncMessage('No football data provider is configured. Add an API key to import fixtures.')
       } else {
-        setSyncMessage(`Synced ${result.fixtureCount} fixtures and ${result.broadcastCount} broadcasts.`)
+        setSyncMessage(`Synced ${result.fixtureCount} fixtures for ${dayLabel(day).toLocaleLowerCase()} and matched ${result.broadcastCount} broadcasts.`)
         setReloadVersion(version => version + 1)
       }
     } catch (caught) {
@@ -177,142 +219,155 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
     setStatus('')
     setLanguage('')
     setQuality('')
-    setPageNumber(1)
   }
 
+  const groups = useMemo(() => {
+    const byCompetition = new Map<string, FixtureSummary[]>()
+    for (const fixture of page.items) {
+      const key = fixture.competitionName || 'Other'
+      const existing = byCompetition.get(key)
+      if (existing) existing.push(fixture)
+      else byCompetition.set(key, [fixture])
+    }
+    return [...byCompetition.entries()]
+  }, [page.items])
+
   const filtersActive = Boolean(competitionId || team || status || language || quality)
-  const pageCount = Math.max(1, Math.ceil(page.totalCount / page.pageSize))
+  const today = utcDateKey()
+  const broadcastCount = page.items.reduce((count, fixture) => count + fixture.broadcasts.length, 0)
+  const isToday = day === today
 
   return (
     <section className="sport-page" aria-label="Sports">
       <header className="sport-page-header">
         <div>
           <p className="sport-eyebrow">FOOTBALL</p>
-          <h1>Find the match. Pick your broadcast.</h1>
-          <p className="sport-subtitle">Fixtures are matched to your provider EPG so you can see every channel carrying each game.</p>
+          <h1>What's on {isToday ? 'today' : dayLabel(day).toLocaleLowerCase()}.</h1>
+          <p className="sport-subtitle">Every fixture is matched to your provider EPG, so the channels listed are the ones actually showing the game.</p>
         </div>
         <button type="button" className="sport-sync" onClick={() => void sync()} disabled={syncing}>
           {syncing ? 'Syncing…' : 'Sync fixtures'} <span aria-hidden="true">↻</span>
         </button>
       </header>
 
+      <div className="sport-daybar" aria-label="Choose a day">
+        <button type="button" className="sport-daystep" onClick={() => setDay(addDays(day, -1))} aria-label="Previous day">‹</button>
+        <div className="sport-daycurrent">
+          <span className="sport-dayname">{dayLabel(day)}</span>
+          <span className="sport-daydate">{daySubLabel(day)}</span>
+        </div>
+        <button type="button" className="sport-daystep" onClick={() => setDay(addDays(day, 1))} aria-label="Next day">›</button>
+        {!isToday && <button type="button" className="sport-today" onClick={() => setDay(today)}>Today</button>}
+        <label className="sport-datepick">
+          <span className="sr-only">Jump to date</span>
+          <input type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value) }} />
+        </label>
+        <div className="sport-daymeta" aria-live="polite">
+          {loading ? 'Loading…' : `${page.totalCount} match${page.totalCount === 1 ? '' : 'es'}${broadcastCount > 0 ? ` · ${broadcastCount} broadcast${broadcastCount === 1 ? '' : 's'}` : ''}`}
+        </div>
+      </div>
+
       <div className="sport-filters" aria-label="Fixture filters">
         <label>Competition
-          <select value={competitionId} onChange={event => { setCompetitionId(event.target.value); setPageNumber(1) }}>
+          <select value={competitionId} onChange={event => setCompetitionId(event.target.value)}>
             <option value="">All competitions</option>
             {page.competitions.map(competition => <option key={competition.id} value={competition.id}>{competition.name}</option>)}
           </select>
         </label>
         <label>Team
-          <input type="search" placeholder="Search a team" value={team} onChange={event => { setTeam(event.target.value); setPageNumber(1) }} />
+          <input type="search" placeholder="Search a team" value={team} onChange={event => setTeam(event.target.value)} />
         </label>
         <label>Status
-          <select value={status} onChange={event => { setStatus(event.target.value); setPageNumber(1) }}>
+          <select value={status} onChange={event => setStatus(event.target.value)}>
             <option value="">Any status</option>
             {statuses.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
         <label>Language
-          <select value={language} onChange={event => { setLanguage(event.target.value); setPageNumber(1) }}>
+          <select value={language} onChange={event => setLanguage(event.target.value)}>
             <option value="">Any language</option>
             {page.languages.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
         <label>Quality
-          <select value={quality} onChange={event => { setQuality(event.target.value); setPageNumber(1) }}>
+          <select value={quality} onChange={event => setQuality(event.target.value)}>
             <option value="">Any quality</option>
             {page.qualities.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
-        <button type="button" className="sport-clear" onClick={resetFilters} disabled={!filtersActive}>Clear filters</button>
+        <button type="button" className="sport-clear" onClick={resetFilters} disabled={!filtersActive}>Clear</button>
       </div>
 
       {syncMessage && <p className="sport-notice" role="status">{syncMessage}</p>}
       {syncError && <p className="sport-error" role="alert">{syncError}</p>}
       {error && <p className="sport-error" role="alert">{error}</p>}
+
       {loading && page.items.length === 0 && <p className="sport-loading" role="status">Loading fixtures…</p>}
 
       {!loading && !error && page.totalCount === 0 && <div className="sport-empty">
-        <strong>No fixtures found</strong>
-        <span>{filtersActive ? 'Try clearing the filters or widening the date range.' : 'Sync fixtures to import upcoming matches, or configure a football data provider first.'}</span>
-        <button type="button" className="sport-cta" onClick={() => void sync()} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync fixtures'}</button>
+        <strong>No matches {isToday ? 'today' : `on ${dayLabel(day).toLocaleLowerCase()}`}</strong>
+        <span>{filtersActive ? 'Clear the filters or try another day.' : 'Sync this day to import fixtures, or pick another day from the calendar.'}</span>
+        <div className="sport-empty-actions">
+          <button type="button" className="sport-cta" onClick={() => void sync()} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync this day'}</button>
+          {!isToday && <button type="button" className="sport-cta ghost" onClick={() => setDay(today)}>Back to today</button>}
+        </div>
       </div>}
 
-      {page.items.length > 0 && <>
-        <div className="sport-stats" aria-live="polite">
-          <div className="sport-stat"><strong>{page.totalCount.toLocaleString()}</strong><small>Fixtures</small></div>
-          <div className="sport-stat"><strong>{page.items.reduce((count, fixture) => count + fixture.broadcasts.length, 0)}</strong><small>Broadcasts on this page</small></div>
-        </div>
-
-        <div className="sport-fixture-list">
-          {page.items.map(fixture => {
-            const live = statusClass(fixture.status) === 'live' || statusClass(fixture.status) === 'half-time'
-            const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
-            return <article className={`sport-fixture ${live ? 'is-live' : ''}`} key={fixture.id}>
-              <div className="sport-fixture-meta">
-                <span className="sport-competition">{fixture.competitionName}</span>
-                <span className={`sport-status ${statusClass(fixture.status)}`}>{fixture.status}</span>
-                <time dateTime={fixture.scheduledAtUtc}>{formatDate(fixture.scheduledAtUtc)}</time>
-              </div>
-
-              <div className="sport-fixture-teams">
-                <div className="sport-team">
-                  <TeamBadge team={fixture.homeTeam} />
-                  <span className="sport-team-name">{fixture.homeTeam.name}</span>
+      {page.items.length > 0 && <div className="sport-schedule">
+        {groups.map(([competition, fixtures]) => <section className="sport-group" key={competition} aria-label={competition}>
+          <h2 className="sport-group-title">
+            {competition}
+            <span>{fixtures.length} match{fixtures.length === 1 ? '' : 'es'}</span>
+          </h2>
+          <ul className="sport-rows">
+            {fixtures.map(fixture => {
+              const state = statusClass(fixture.status)
+              const live = state === 'live' || state === 'half-time'
+              const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
+              const label = statusLabel(fixture.status)
+              return <li className={`sport-row ${live ? 'is-live' : ''}`} key={fixture.id}>
+                <div className="sport-row-time">
+                  <strong>{formatTime(fixture.scheduledAtUtc)}</strong>
+                  {label && <span className={`sport-status ${state}`}>{live && <i aria-hidden="true" />}{label}</span>}
                 </div>
-                <div className="sport-score" aria-label={hasScore ? `${fixture.homeScore} to ${fixture.awayScore}` : 'versus'}>
-                  {hasScore ? <><strong>{fixture.homeScore}</strong><span>–</span><strong>{fixture.awayScore}</strong></> : <span className="sport-versus">vs</span>}
-                </div>
-                <div className="sport-team away">
-                  <span className="sport-team-name">{fixture.awayTeam.name}</span>
-                  <TeamBadge team={fixture.awayTeam} />
-                </div>
-              </div>
 
-              <div className="sport-broadcasts">
-                <div className="sport-broadcasts-heading">
-                  <strong>Broadcasts</strong>
-                  <span>{fixture.broadcasts.length === 0 ? 'No EPG match yet' : `${fixture.broadcasts.length} channel${fixture.broadcasts.length === 1 ? '' : 's'}`}</span>
+                <div className="sport-row-teams">
+                  <span className="sport-row-team">
+                    <TeamBadge team={fixture.homeTeam} />
+                    <span className="sport-team-name">{fixture.homeTeam.name}</span>
+                  </span>
+                  <span className="sport-row-versus" aria-hidden="true">v</span>
+                  <span className="sport-row-team away">
+                    <span className="sport-team-name">{fixture.awayTeam.name}</span>
+                    <TeamBadge team={fixture.awayTeam} />
+                  </span>
                 </div>
-                {fixture.broadcasts.length === 0
-                  ? <p className="sport-no-broadcast">Sync after the provider guide has loaded to match this fixture to a channel.</p>
-                  : <ul className="sport-broadcast-list">
-                    {fixture.broadcasts.map(broadcast => <li key={broadcast.id} className="sport-broadcast">
-                      <span className="sport-broadcast-logo">
-                        {broadcast.logoUrl
-                          ? <img src={broadcast.logoUrl} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = 'none' }} />
-                          : <span aria-hidden="true">{broadcast.channelName.trim().charAt(0).toUpperCase() || 'TV'}</span>}
-                      </span>
-                      <span className="sport-broadcast-info">
-                        <strong>{broadcast.channelName}</strong>
-                        <small>{broadcast.providerName}{broadcast.programmeTitle ? ` · ${broadcast.programmeTitle}` : ''}</small>
-                      </span>
-                      <span className="sport-broadcast-tags">
-                        {broadcast.language && <span>{broadcast.language}</span>}
-                        {broadcast.quality && <span>{broadcast.quality}</span>}
-                        <span className={`sport-confidence ${broadcast.isProvisional ? '' : 'confirmed'}`} title={`Match confidence ${broadcast.matchConfidence}`}>{confidenceLabel(broadcast)}</span>
-                      </span>
-                      <button type="button" className="sport-watch" onClick={() => onPlay(broadcast)} aria-label={`Watch ${fixture.homeTeam.name} versus ${fixture.awayTeam.name} on ${broadcast.channelName}`}>
-                        <span aria-hidden="true">▶</span> Watch
-                      </button>
-                    </li>)}
-                  </ul>}
-              </div>
 
-              <div className="sport-fixture-footer">
-                <span>Kick-off {formatTime(fixture.scheduledAtUtc)}</span>
-                <span>{fixture.broadcasts.length > 0 ? `${fixture.broadcasts.length} broadcast${fixture.broadcasts.length === 1 ? '' : 's'} matched from EPG` : 'Awaiting EPG match'}</span>
-              </div>
-            </article>
-          })}
-        </div>
+                {hasScore && <div className="sport-row-score" aria-label={`${fixture.homeScore} to ${fixture.awayScore}`}>
+                  {fixture.homeScore}<span>–</span>{fixture.awayScore}
+                </div>}
 
-        <div className="sport-pagination">
-          <button type="button" disabled={pageNumber <= 1} onClick={() => setPageNumber(pageNumber - 1)}>Previous</button>
-          <span>Page {pageNumber} of {pageCount}</span>
-          <button type="button" disabled={pageNumber >= pageCount} onClick={() => setPageNumber(pageNumber + 1)}>Next</button>
-        </div>
-      </>}
+                <div className="sport-row-broadcasts">
+                  {fixture.broadcasts.length === 0
+                    ? <span className="sport-row-nobroadcast">No channel matched</span>
+                    : fixture.broadcasts.slice(0, 3).map(broadcast => <button
+                      type="button"
+                      key={broadcast.id}
+                      className={`sport-channel ${broadcast.isProvisional ? 'is-provisional' : ''}`}
+                      title={broadcastTitle(broadcast)}
+                      onClick={() => onPlay(broadcast)}
+                    >
+                      <span className="sport-channel-play" aria-hidden="true">▶</span>
+                      <span className="sport-channel-name">{broadcast.channelName}</span>
+                      {broadcast.quality && <span className="sport-channel-tag">{broadcast.quality}</span>}
+                    </button>)}
+                  {fixture.broadcasts.length > 3 && <span className="sport-channel-more">+{fixture.broadcasts.length - 3}</span>}
+                </div>
+              </li>
+            })}
+          </ul>
+        </section>)}
+      </div>}
     </section>
   )
 }
