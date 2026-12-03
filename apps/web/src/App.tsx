@@ -538,7 +538,7 @@ function App() {
         <div className="live-filters" aria-label="Filter channels">
           <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
           <SmartDropdown label="Category" value={channelCategory} placeholder="All categories" options={[{ value: '__favorites', label: '★ Favourites' }, ...[...channelPage.categories].sort((a, b) => Number(favoriteCategories.includes(b)) - Number(favoriteCategories.includes(a)) || a.localeCompare(b)).map(value => ({ value, label: value }))]} favoriteValues={favoriteCategories} onToggleFavorite={toggleFavoriteCategory} onChange={value => { setChannelCategory(value); setChannelPageNumber(1) }} />
-          <SmartDropdown label="Provider" value={channelProvider} placeholder="All providers" options={providers.map(item => ({ value: String(item.id), label: item.name }))} onChange={value => { setChannelProvider(value); setChannelPageNumber(1) }} />
+          {providers.length > 1 && <SmartDropdown label="Provider" value={channelProvider} placeholder="All providers" options={providers.map(item => ({ value: String(item.id), label: item.name }))} onChange={value => { setChannelProvider(value); setChannelPageNumber(1) }} />}
           <SmartDropdown label="Language" value={channelLanguage} placeholder="All languages" options={channelPage.languages.map(value => ({ value, label: value }))} onChange={value => { setChannelLanguage(value); setChannelPageNumber(1) }} />
           <SmartDropdown label="Quality" value={channelQuality} placeholder="Any quality" options={channelPage.qualities.map(value => ({ value, label: value }))} onChange={value => { setChannelQuality(value); setChannelPageNumber(1) }} />
           <div className="live-filters-actions">
@@ -920,7 +920,7 @@ function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel
   </section>
 }
 
-const EPG_CHANNEL_WIDTH = 240
+const EPG_CHANNEL_WIDTH = 288
 const EPG_ROW_HEIGHT = 92
 const EPG_RULER_HEIGHT = 50
 const EPG_TICK_MINUTES = 30
