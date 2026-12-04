@@ -683,10 +683,13 @@ function VirtualChannelGrid({ channels, onToggleFavorite, onPlay, onGuide }: { c
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(560)
   const columns = 1
+  // Reset only when the set of channels changes (filters/pages/sync), not when
+  // a favourite toggle rebuilds the array with the same channels.
+  const channelSignature = channels.map(channel => channel.id).join(',')
   useEffect(() => {
     setScrollTop(0)
     if (viewportRef.current) viewportRef.current.scrollTop = 0
-  }, [channels])
+  }, [channelSignature])
   useEffect(() => {
     const element = viewportRef.current
     if (!element) return
