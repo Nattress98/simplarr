@@ -38,22 +38,28 @@ type EpgProgram = {
 type HomeFixture = {
   id: number
   competitionName: string
-  homeTeam: { name: string }
-  awayTeam: { name: string }
+  homeTeam: { name: string } | null
+  awayTeam: { name: string } | null
   scheduledAtUtc: string
   status: string
+  sport: string
+  name: string | null
+  venue: string | null
 }
 
 type HomeDashboardProps = {
   accessToken: string
   favoriteCategories: string[]
   followedTeams: HomeTeam[]
+  followedSports: string[]
   reloadVersion: number
   syncing: boolean
   onPlay: (channel: HomeChannel) => void
   onOpenCategory: (category: string) => void
   onOpenTeam: (team: HomeTeam) => void
+  onOpenSport: (sport: string) => void
   onToggleFollow: (team: HomeTeam) => void
+  onToggleSport: (sport: string) => void
   onSync: () => void
 }
 
@@ -77,6 +83,11 @@ function initial(name: string) {
   return name.trim().charAt(0).toUpperCase() || '?'
 }
 
+function fixtureLabel(fixture: HomeFixture) {
+  if (fixture.homeTeam && fixture.awayTeam) return `${fixture.homeTeam.name} v ${fixture.awayTeam.name}`
+  return fixture.name ?? fixture.competitionName
+}
+
 function nowNext(programmes: EpgProgram[], now: number) {
   const sorted = [...programmes].sort((a, b) => Date.parse(a.startUtc) - Date.parse(b.startUtc))
   const current = sorted.find(programme => Date.parse(programme.startUtc) <= now && Date.parse(programme.stopUtc) > now) ?? null
@@ -93,19 +104,21 @@ function Logo({ url, name, className }: { url: string | null; name: string; clas
 }
 
 function HomeDashboard({
-  accessToken, favoriteCategories, followedTeams, reloadVersion, syncing,
-  onPlay, onOpenCategory, onOpenTeam, onToggleFollow, onSync,
+  accessToken, favoriteCategories, followedTeams, followedSports, reloadVersion, syncing,
+  onPlay, onOpenCategory, onOpenTeam, onOpenSport, onToggleFollow, onToggleSport, onSync,
 }: HomeDashboardProps) {
   const [channels, setChannels] = useState<HomeChannel[]>([])
   const [categoryChannels, setCategoryChannels] = useState<Record<string, HomeChannel[]>>({})
   const [programmes, setProgrammes] = useState<Record<number, EpgProgram[]>>({})
   const [teamFixtures, setTeamFixtures] = useState<Record<number, HomeFixture | null>>({})
+  const [sportEvents, setSportEvents] = useState<Record<string, HomeFixture | null>>({})
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
 
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
   const teamKey = followedTeams.map(team => team.id).join(',')
+  const sportKey = followedSports.join(',')
   const categoryKey = favoriteCategories.join('\u0000')
   const categories = favoriteCategories.slice(0, MAX_CATEGORIES)
 
@@ -186,6 +199,28 @@ function HomeDashboard({
     return () => { active = false; controller.abort() }
   }, [teamKey, headers])
 
+  useEffect(() => {
+    if (followedSports.length === 0) {
+      setSportEvents({})
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    const from = new Date().toISOString()
+    Promise.all(followedSports.slice(0, 8).map(async sport => {
+      try {
+        const params = new URLSearchParams({ sport, from, pageSize: '1' })
+        const response = await fetch(`/api/v1/sports/fixtures?${params}`, { headers, signal: controller.signal })
+        if (!response.ok) return [sport, null] as const
+        const data = await response.json() as { items: HomeFixture[] }
+        return [sport, data.items[0] ?? null] as const
+      } catch {
+        return [sport, null] as const
+      }
+    })).then(entries => { if (active) setSportEvents(Object.fromEntries(entries)) })
+    return () => { active = false; controller.abort() }
+  }, [sportKey, headers])
+
   return <section className="home-dash" aria-label="Your favourites">
     <section className="dash-categories-section" aria-label="Favourite categories">
       <header className="dash-section-head">
@@ -228,7 +263,7 @@ function HomeDashboard({
         </div>}
     </section>
 
-    <div className={followedTeams.length > 0 ? 'dash-grid' : 'dash-grid dash-grid-wide'}>
+    <div className={followedTeams.length > 0 || followedSports.length > 0 ? 'dash-grid' : 'dash-grid dash-grid-wide'}>
       <article className="dash-card dash-channels">
         <header className="dash-head">
           <div><p className="dash-eyebrow">FAVOURITE CHANNELS</p><h2>On your list</h2></div>
@@ -268,11 +303,32 @@ function HomeDashboard({
               <span className="dash-team-body">
                 <strong>{team.name}</strong>
                 {fixture
-                  ? <><span>{fixture.homeTeam.name} v {fixture.awayTeam.name}</span><span className="dash-next">{fixture.competitionName} · {formatFixtureDate(fixture.scheduledAtUtc)}</span></>
+                  ? <><span>{fixtureLabel(fixture)}</span><span className="dash-next">{fixture.competitionName} · {formatFixtureDate(fixture.scheduledAtUtc)}</span></>
                   : <span className="is-muted">No upcoming fixture</span>}
               </span>
             </button>
             <button type="button" className="dash-unfollow" aria-label={`Unfollow ${team.name}`} title={`Unfollow ${team.name}`} onClick={() => onToggleFollow(team)}>★</button>
+          </li>
+        })}</ul>
+      </article>}
+
+      {followedSports.length > 0 && <article className="dash-card dash-sports">
+        <header className="dash-head">
+          <div><p className="dash-eyebrow">FOLLOWED SPORTS</p><h2>Next up</h2></div>
+        </header>
+        <ul className="dash-team-list">{followedSports.map(sport => {
+          const event = sportEvents[sport] ?? null
+          return <li className="dash-team" key={sport}>
+            <button type="button" className="dash-team-open" onClick={() => onOpenSport(sport)} title={`See ${sport} events`}>
+              <span className="dash-sport-badge" aria-hidden="true">{sport.charAt(0).toUpperCase()}</span>
+              <span className="dash-team-body">
+                <strong>{sport}</strong>
+                {event
+                  ? <><span>{fixtureLabel(event)}</span><span className="dash-next">{event.competitionName}{event.venue ? ` · ${event.venue}` : ''} · {formatFixtureDate(event.scheduledAtUtc)}</span></>
+                  : <span className="is-muted">No upcoming event</span>}
+              </span>
+            </button>
+            <button type="button" className="dash-unfollow" aria-label={`Unfollow ${sport}`} title={`Unfollow ${sport}`} onClick={() => onToggleSport(sport)}>★</button>
           </li>
         })}</ul>
       </article>}

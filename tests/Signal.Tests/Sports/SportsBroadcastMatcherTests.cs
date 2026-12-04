@@ -86,6 +86,74 @@ public sealed class SportsBroadcastMatcherTests
         Assert.Empty(results);
     }
 
+    [Fact]
+    public void MatchesNonTeamGolfEventsByNameAndSportContext()
+    {
+        var matcher = CreateMatcher();
+        var fixture = new Fixture
+        {
+            Id = 2,
+            CompetitionId = 2,
+            ScheduledAtUtc = Kickoff,
+            Status = FixtureStatus.Scheduled,
+            Name = "Australian Open Round 2",
+            Venue = "Kingston Heath Golf Club"
+        };
+        var competition = new Competition { Id = 2, Name = "European Tour", Sport = "Golf" };
+        var programme = Programme("Sky Sports Golf", "DP World Tour: Australian Open Round 2", Kickoff.AddMinutes(5));
+
+        var results = matcher.Match(fixture, competition, null, null,
+            [new ChannelProgramme(Channel(20, "Sky Sports Golf", "Sports"), programme)]);
+
+        var result = Assert.Single(results);
+        Assert.Equal(80, result.Confidence);
+    }
+
+    [Fact]
+    public void MatchesNonTeamMotorsportEventsWithoutTeams()
+    {
+        var matcher = CreateMatcher();
+        var fixture = new Fixture
+        {
+            Id = 3,
+            CompetitionId = 3,
+            ScheduledAtUtc = Kickoff,
+            Status = FixtureStatus.Scheduled,
+            Name = "Abu Dhabi Grand Prix Practice 1",
+            Venue = "Yas Marina Circuit"
+        };
+        var competition = new Competition { Id = 3, Name = "Formula 1", Sport = "Motorsport" };
+        var programme = Programme("Sky Sports F1", "Formula 1: Abu Dhabi Grand Prix Practice 1", Kickoff.AddMinutes(5));
+
+        var results = matcher.Match(fixture, competition, null, null,
+            [new ChannelProgramme(Channel(21, "Sky Sports F1", "Sports"), programme)]);
+
+        var result = Assert.Single(results);
+        Assert.Equal(90, result.Confidence);
+    }
+
+    [Fact]
+    public void DoesNotMatchNonTeamEventsAgainstUnrelatedProgrammes()
+    {
+        var matcher = CreateMatcher();
+        var fixture = new Fixture
+        {
+            Id = 4,
+            CompetitionId = 2,
+            ScheduledAtUtc = Kickoff,
+            Status = FixtureStatus.Scheduled,
+            Name = "Australian Open Round 2",
+            Venue = "Kingston Heath Golf Club"
+        };
+        var competition = new Competition { Id = 2, Name = "European Tour", Sport = "Golf" };
+        var programme = Programme("Main Event", "Premier League: Liverpool vs Manchester United", Kickoff);
+
+        var results = matcher.Match(fixture, competition, null, null,
+            [new ChannelProgramme(Channel(7, "Main Event", "Sports"), programme)]);
+
+        Assert.Empty(results);
+    }
+
     private static SportsBroadcastMatcher CreateMatcher(SportsOptions? options = null) =>
         new(Options.Create(options ?? new SportsOptions()));
 

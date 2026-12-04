@@ -9,8 +9,11 @@ public sealed class Fixture
     public int Id { get; set; }
     public string ExternalId { get; set; } = "";
     public int CompetitionId { get; set; }
-    public int HomeTeamId { get; set; }
-    public int AwayTeamId { get; set; }
+    public int? HomeTeamId { get; set; }
+    public int? AwayTeamId { get; set; }
+    /// <summary>Event title for non-team sports such as golf and Formula 1.</summary>
+    public string? Name { get; set; }
+    public string? Venue { get; set; }
     public DateTime ScheduledAtUtc { get; set; }
     public string Status { get; set; } = FixtureStatus.Scheduled;
     public int? HomeScore { get; set; }
@@ -55,13 +58,16 @@ public sealed record FixtureSummary(
     int Id,
     int CompetitionId,
     string CompetitionName,
-    TeamSummary HomeTeam,
-    TeamSummary AwayTeam,
+    TeamSummary? HomeTeam,
+    TeamSummary? AwayTeam,
     DateTime ScheduledAtUtc,
     string Status,
     int? HomeScore,
     int? AwayScore,
-    IReadOnlyList<BroadcastSummary> Broadcasts);
+    IReadOnlyList<BroadcastSummary> Broadcasts,
+    string Sport = "Soccer",
+    string? Name = null,
+    string? Venue = null);
 
 /// <summary>Page of fixtures with facets used to populate frontend filters.</summary>
 public sealed record FixturePage(
@@ -71,4 +77,5 @@ public sealed record FixturePage(
     int PageSize,
     IReadOnlyList<CompetitionSummary> Competitions,
     IReadOnlyList<string> Languages,
-    IReadOnlyList<string> Qualities);
+    IReadOnlyList<string> Qualities,
+    IReadOnlyList<string> Sports);

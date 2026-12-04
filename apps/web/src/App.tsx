@@ -62,7 +62,14 @@ function App() {
         : []
     } catch { return [] }
   })
+  const [followedSports, setFollowedSports] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('signal.followedSports') ?? '[]') as unknown
+      return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
+    } catch { return [] }
+  })
   const [sportsTeam, setSportsTeam] = useState('')
+  const [sportsSport, setSportsSport] = useState('')
   const [channelPageNumber, setChannelPageNumber] = useState(1)
   const [channelReloadVersion, setChannelReloadVersion] = useState(0)
   const [channelsLoading, setChannelsLoading] = useState(false)
@@ -137,6 +144,7 @@ function App() {
 
   useEffect(() => { localStorage.setItem('signal.favoriteCategories', JSON.stringify(favoriteCategories)) }, [favoriteCategories])
   useEffect(() => { localStorage.setItem('signal.followedTeams', JSON.stringify(followedTeams)) }, [followedTeams])
+  useEffect(() => { localStorage.setItem('signal.followedSports', JSON.stringify(followedSports)) }, [followedSports])
 
   useEffect(() => {
     let active = true
@@ -258,6 +266,7 @@ function App() {
       return
     }
     setSportsTeam('')
+    setSportsSport('')
     setAppPage('sports')
     window.history.replaceState(null, '', '#sports')
   }
@@ -350,6 +359,7 @@ function App() {
 
   const openTeam = (team: TeamSummary) => {
     setSportsTeam(team.name)
+    setSportsSport('')
     setAppPage('sports')
     window.history.replaceState(null, '', '#sports')
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -359,6 +369,20 @@ function App() {
     setFollowedTeams(current => current.some(item => item.id === team.id)
       ? current.filter(item => item.id !== team.id)
       : [...current, team])
+  }
+
+  const toggleFollowedSport = (sport: string) => {
+    setFollowedSports(current => current.includes(sport)
+      ? current.filter(item => item !== sport)
+      : [...current, sport])
+  }
+
+  const openSport = (sport: string) => {
+    setSportsTeam('')
+    setSportsSport(sport)
+    setAppPage('sports')
+    window.history.replaceState(null, '', '#sports')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const openGuide = (channel: LiveChannel) => {
@@ -513,7 +537,7 @@ function App() {
             </div>
             <div className="home-bar-actions">
               <button type="button" className="home-bar-primary" onClick={() => openCategory('')}>Live TV</button>
-              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setAppPage('sports'); window.history.replaceState(null, '', '#sports') }}>Sports</button>
+              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setSportsSport(''); setAppPage('sports'); window.history.replaceState(null, '', '#sports') }}>Sports</button>
               <button type="button" className="home-bar-ghost" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button>
             </div>
           </section>
@@ -537,12 +561,15 @@ function App() {
         accessToken={accessToken}
         favoriteCategories={favoriteCategories}
         followedTeams={followedTeams}
+        followedSports={followedSports}
         reloadVersion={channelReloadVersion}
         syncing={syncBusy}
         onPlay={channel => playChannel(channel)}
         onOpenCategory={openCategory}
         onOpenTeam={openTeam}
+        onOpenSport={openSport}
         onToggleFollow={toggleFollowedTeam}
+        onToggleSport={toggleFollowedSport}
         onSync={() => void syncProviders()}
       />}
       <section className="connection" id="providers" ref={providerSectionRef}>
@@ -593,7 +620,7 @@ function App() {
           {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
         </div>}
       </section></>}
-      {appPage === 'sports' && <SportPage key={sportsTeam} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} initialTeam={sportsTeam} />}
+      {appPage === 'sports' && <SportPage key={`${sportsTeam}\u0000${sportsSport}`} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
         {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
         <div className="live-filters" aria-label="Filter channels">

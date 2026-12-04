@@ -59,7 +59,8 @@ public static class TeamNameMatcher
 
 /// <summary>
 /// Scores EPG programmes against a fixture using the approved weighting:
-/// home team 30, away team 30, timing 20, competition 10, football context 10.
+/// home team 30, away team 30, timing 20, competition 10, sport context 10.
+/// Non-team events use the event name (50) and venue (10) instead of teams.
 /// </summary>
 public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
 {
@@ -70,11 +71,23 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         "la liga", "serie a", "bundesliga", "ligue 1", "world cup"
     ];
 
+    private static readonly string[] GolfKeywords =
+    [
+        "golf", "pga", "dp world", "european tour", "ryder cup", "open championship",
+        "lpga", "tour championship", "round 1", "round 2", "round 3", "round 4"
+    ];
+
+    private static readonly string[] MotorsportKeywords =
+    [
+        "formula 1", "formula one", "f1", "motorsport", "grand prix", "qualifying",
+        "practice", "sprint", "race", "motogp", "nascar", "indycar"
+    ];
+
     public IReadOnlyList<BroadcastMatch> Match(
         Fixture fixture,
         Competition competition,
-        Team homeTeam,
-        Team awayTeam,
+        Team? homeTeam,
+        Team? awayTeam,
         IEnumerable<ChannelProgramme> programmes)
     {
         var kickoff = fixture.ScheduledAtUtc;
@@ -89,12 +102,14 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
             if (timing == 0) continue;
 
             var text = TeamNameMatcher.Normalize($"{programme.Title} {programme.Description}");
-            var home = TeamNameMatcher.ContainsAny(text, [homeTeam.Name, homeTeam.ShortName]) ? 30 : 0;
-            var away = TeamNameMatcher.ContainsAny(text, [awayTeam.Name, awayTeam.ShortName]) ? 30 : 0;
+            var home = homeTeam is not null && TeamNameMatcher.ContainsAny(text, [homeTeam.Name, homeTeam.ShortName]) ? 30 : 0;
+            var away = awayTeam is not null && TeamNameMatcher.ContainsAny(text, [awayTeam.Name, awayTeam.ShortName]) ? 30 : 0;
+            var eventName = fixture.Name is not null ? ScoreEventName(text, fixture.Name) : 0;
+            var venue = fixture.Venue is not null && TeamNameMatcher.ContainsAny(text, [fixture.Venue]) ? 10 : 0;
             var competitionScore = ScoreCompetition(text, competition) ? 10 : 0;
-            var context = ScoreFootballContext(text, candidate.Channel) ? 10 : 0;
+            var context = ScoreSportContext(text, competition, candidate.Channel) ? 10 : 0;
 
-            var confidence = home + away + timing + competitionScore + context;
+            var confidence = home + away + eventName + venue + timing + competitionScore + context;
             if (confidence < options.Value.ProvisionalMatchThreshold) continue;
 
             if (!best.TryGetValue(candidate.Channel.Id, out var existing) || confidence > existing.Confidence)
@@ -128,10 +143,33 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         return TeamNameMatcher.ContainsAny(normalizedText, names);
     }
 
-    private static bool ScoreFootballContext(string normalizedText, LiveChannel channel)
+    private static int ScoreEventName(string normalizedText, string name)
     {
+        var normalized = TeamNameMatcher.Normalize(name);
+        if (normalized.Length < 4) return 0;
+        if ($" {normalizedText} ".Contains($" {normalized} ", StringComparison.Ordinal)) return 50;
+
+        // EPG titles often abbreviate long event names, so also accept a strong
+        // overlap of significant tokens (for example "Abu Dhabi Grand Prix").
+        var tokens = normalized
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(token => token.Length >= 3)
+            .ToArray();
+        if (tokens.Length == 0) return 0;
+        var hits = tokens.Count(token => normalizedText.Contains(token, StringComparison.Ordinal));
+        return hits >= Math.Max(2, (int)Math.Ceiling(tokens.Length * 0.6)) ? 50 : 0;
+    }
+
+    private static bool ScoreSportContext(string normalizedText, Competition competition, LiveChannel channel)
+    {
+        var keywords = competition.Sport.ToUpperInvariant() switch
+        {
+            "GOLF" => GolfKeywords,
+            "MOTORSPORT" => MotorsportKeywords,
+            _ => FootballKeywords
+        };
         var channelText = TeamNameMatcher.Normalize($"{channel.Category} {channel.Name} {channel.OriginalName}");
         var combined = $"{normalizedText} {channelText}";
-        return FootballKeywords.Any(keyword => combined.Contains(keyword, StringComparison.Ordinal));
+        return keywords.Any(keyword => combined.Contains(keyword, StringComparison.Ordinal));
     }
 }

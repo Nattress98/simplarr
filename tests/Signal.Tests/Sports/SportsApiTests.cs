@@ -199,6 +199,37 @@ public sealed class SportsApiTests
         Assert.Equal(0, result.GetProperty("fixtureCount").GetInt32());
     }
 
+    [Fact]
+    public async Task SupportsNonTeamEventsAndSportFilters()
+    {
+        await using var factory = new SportsApiFactory(sportEvent: true);
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await client.PostAsync("/api/v1/sports/sync", null);
+
+        var golf = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?sport=Golf");
+        Assert.Equal(1, golf.GetProperty("totalCount").GetInt32());
+        var eventItem = golf.GetProperty("items")[0];
+        Assert.Equal("Golf", eventItem.GetProperty("sport").GetString());
+        Assert.Equal(JsonValueKind.Null, eventItem.GetProperty("homeTeam").ValueKind);
+        Assert.Equal(JsonValueKind.Null, eventItem.GetProperty("awayTeam").ValueKind);
+        Assert.Equal("Capital.com Australian Open Round 2", eventItem.GetProperty("name").GetString());
+        Assert.Equal("Kingston Heath Golf Club", eventItem.GetProperty("venue").GetString());
+        Assert.Empty(eventItem.GetProperty("broadcasts").EnumerateArray());
+
+        var sports = golf.GetProperty("sports").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Contains("Soccer", sports);
+        Assert.Contains("Golf", sports);
+
+        var soccer = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?sport=Soccer");
+        Assert.Equal(1, soccer.GetProperty("totalCount").GetInt32());
+        Assert.Equal("Premier League", soccer.GetProperty("items")[0].GetProperty("competitionName").GetString());
+
+        var golfCompetition = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/competitions?sport=Golf");
+        Assert.Equal(1, golfCompetition.GetProperty("totalCount").GetInt32());
+        Assert.Equal("European Tour", golfCompetition.GetProperty("items")[0].GetProperty("name").GetString());
+    }
+
     private static async Task SeedChannelAsync(
         SportsApiFactory factory,
         string name = "Sky Sports Main Event",
@@ -246,6 +277,7 @@ public sealed class SportsApiTests
         public DateTime? ExtraKickoff { get; init; }
         public bool Live { get; init; }
         public bool Configured { get; init; } = true;
+        public bool SportEvent { get; init; }
         public DateTime? LastFromUtc { get; set; }
         public DateTime? LastToUtc { get; set; }
     }
@@ -258,6 +290,15 @@ public sealed class SportsApiTests
         {
             data.LastFromUtc = fromUtc;
             data.LastToUtc = toUtc;
+            var competitions = new List<ExternalCompetition>
+            {
+                new("test:comp", "Premier League", "PL", "England", "Europe", null)
+            };
+            var teams = new List<ExternalTeam>
+            {
+                new("test:home", "Liverpool FC", "Liverpool", null, "England"),
+                new("test:away", "Manchester United FC", "Man United", null, "England")
+            };
             var fixtures = new List<ExternalFixture>
             {
                 new(
@@ -269,14 +310,17 @@ public sealed class SportsApiTests
                 fixtures.Add(new ExternalFixture(
                     "test:extra", "test:comp", "test:home", "test:away", extra,
                     FixtureStatus.Scheduled, null, null));
+            if (data.SportEvent)
+            {
+                competitions.Add(new ExternalCompetition(
+                    "test:golf", "European Tour", null, "International", "International", null, "Golf"));
+                fixtures.Add(new ExternalFixture(
+                    "test:golf-round", "test:golf", null, null, data.Kickoff,
+                    FixtureStatus.Scheduled, null, null,
+                    "Capital.com Australian Open Round 2", "Kingston Heath Golf Club"));
+            }
 
-            return Task.FromResult(new SportsDataSnapshot(
-                [new ExternalCompetition("test:comp", "Premier League", "PL", "England", "Europe", null)],
-                [
-                    new ExternalTeam("test:home", "Liverpool FC", "Liverpool", null, "England"),
-                    new ExternalTeam("test:away", "Manchester United FC", "Man United", null, "England")
-                ],
-                fixtures));
+            return Task.FromResult(new SportsDataSnapshot(competitions, teams, fixtures));
         }
     }
 
@@ -297,7 +341,7 @@ public sealed class SportsApiTests
         }
     }
 
-    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null) : WebApplicationFactory<Program>
+    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null, bool sportEvent = false) : WebApplicationFactory<Program>
     {
         public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-sports-{Guid.NewGuid():N}.db");
 
@@ -318,7 +362,7 @@ public sealed class SportsApiTests
                 services.RemoveAll<IHostedService>();
                 services.RemoveAll<ISportsDataProvider>();
                 services.RemoveAll<IProviderEpgCatalog>();
-                services.AddSingleton(new SportsTestData { Live = live, Configured = configured, ExtraKickoff = extraKickoff });
+                services.AddSingleton(new SportsTestData { Live = live, Configured = configured, ExtraKickoff = extraKickoff, SportEvent = sportEvent });
                 services.AddSingleton<ISportsDataProvider, FakeSportsDataProvider>();
                 services.AddScoped<IProviderEpgCatalog, FakeEpgCatalog>();
             });

@@ -14,7 +14,7 @@ public static class SportsEndpoints
         if (authenticationEnabled) group.RequireAuthorization();
 
         group.MapGet("/competitions", async (
-            string? search, string? region, string? country, int? page, int? pageSize,
+            string? search, string? region, string? country, string? sport, int? page, int? pageSize,
             SignalDbContext db, CancellationToken cancellationToken) =>
         {
             var pageNumber = Math.Max(1, page ?? 1);
@@ -27,13 +27,14 @@ public static class SportsEndpoints
             }
             if (!string.IsNullOrWhiteSpace(region)) query = query.Where(item => item.Region == region);
             if (!string.IsNullOrWhiteSpace(country)) query = query.Where(item => item.Country == country);
+            if (!string.IsNullOrWhiteSpace(sport)) query = query.Where(item => item.Sport == sport);
 
             var totalCount = await query.CountAsync(cancellationToken);
             var items = await query
                 .OrderBy(item => item.Name)
                 .Skip((pageNumber - 1) * limit)
                 .Take(limit)
-                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country, item.Sport))
                 .ToListAsync(cancellationToken);
 
             var regions = await db.Competitions.Where(item => item.Region != null)
@@ -48,7 +49,7 @@ public static class SportsEndpoints
         {
             var competition = await db.Competitions.AsNoTracking()
                 .Where(item => item.Id == id)
-                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country, item.Sport))
                 .SingleOrDefaultAsync(cancellationToken);
             return competition is null ? Results.NotFound() : Results.Ok(competition);
         });
@@ -96,24 +97,24 @@ public static class SportsEndpoints
         });
 
         group.MapGet("/fixtures", async (
-            int? competitionId, int? teamId, string? team, string? status, bool? live,
+            int? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
             DateTime? date, DateTime? from, DateTime? to, string? language, string? quality,
             int? page, int? pageSize, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
         {
             var pageNumber = Math.Max(1, page ?? 1);
             var limit = Math.Clamp(pageSize ?? 24, 1, 100);
-            var query = FilterFixtures(db, competitionId, teamId, team, status, live, date, from, to, language, quality);
+            var query = FilterFixtures(db, competitionId, teamId, team, status, live, sport, date, from, to, language, quality);
             return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
         });
 
         group.MapGet("/fixtures/live", async (
-            string? language, int? page, int? pageSize,
+            string? language, string? sport, int? page, int? pageSize,
             SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
         {
             var pageNumber = Math.Max(1, page ?? 1);
             var limit = Math.Clamp(pageSize ?? 24, 1, 100);
             var query = FilterFixtures(
-                db, null, null, null, null, true, null,
+                db, null, null, null, null, true, sport, null,
                 DateTime.UtcNow.Date.AddDays(-1), DateTime.UtcNow.Date.AddDays(2),
                 language, null);
             return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
@@ -158,7 +159,7 @@ public static class SportsEndpoints
             var competitions = await db.Competitions.AsNoTracking()
                 .Where(item => EF.Functions.Like(item.Name, pattern))
                 .OrderBy(item => item.Name).Take(take)
-                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+                .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country, item.Sport))
                 .ToListAsync(cancellationToken);
             var teams = await db.Teams.AsNoTracking()
                 .Where(item => EF.Functions.Like(item.Name, pattern) || (item.ShortName != null && EF.Functions.Like(item.ShortName, pattern)))
@@ -202,12 +203,13 @@ public static class SportsEndpoints
         .Include(item => item.Broadcasts).ThenInclude(broadcast => broadcast.Channel)!.ThenInclude(channel => channel!.Provider);
 
     private static IQueryable<Fixture> FilterFixtures(
-        SignalDbContext db, int? competitionId, int? teamId, string? team, string? status, bool? live,
+        SignalDbContext db, int? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
         DateTime? date, DateTime? from, DateTime? to, string? language, string? quality)
     {
         var query = FixtureQuery(db);
         if (competitionId.HasValue) query = query.Where(item => item.CompetitionId == competitionId.Value);
         if (teamId.HasValue) query = query.Where(item => item.HomeTeamId == teamId.Value || item.AwayTeamId == teamId.Value);
+        if (!string.IsNullOrWhiteSpace(sport)) query = query.Where(item => item.Competition!.Sport == sport);
         if (!string.IsNullOrWhiteSpace(team))
         {
             var pattern = $"%{team.Trim()}%";
@@ -242,22 +244,26 @@ public static class SportsEndpoints
         var fixtures = await query.Skip((pageNumber - 1) * limit).Take(limit).ToListAsync(cancellationToken);
 
         var competitions = await db.Competitions.AsNoTracking().OrderBy(item => item.Name)
-            .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country))
+            .Select(item => new CompetitionSummary(item.Id, item.Name, item.Code, item.LogoUrl, item.Region, item.Country, item.Sport))
             .ToListAsync(cancellationToken);
         var languages = await db.Channels.AsNoTracking().Where(item => item.IsAvailable && item.Language != null)
             .Select(item => item.Language!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
         var qualities = await db.Channels.AsNoTracking().Where(item => item.IsAvailable && item.Quality != null)
             .Select(item => item.Quality!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
+        var sports = await db.Competitions.AsNoTracking()
+            .Select(item => item.Sport).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
 
-        return new FixturePage(fixtures.Select(item => ToSummary(item, autoMatchThreshold)).ToArray(), totalCount, pageNumber, limit, competitions, languages, qualities);
+        return new FixturePage(
+            fixtures.Select(item => ToSummary(item, autoMatchThreshold)).ToArray(),
+            totalCount, pageNumber, limit, competitions, languages, qualities, sports);
     }
 
     private static FixtureSummary ToSummary(Fixture fixture, int autoMatchThreshold) => new(
         fixture.Id,
         fixture.CompetitionId,
         fixture.Competition?.Name ?? "",
-        ToTeam(fixture.HomeTeam, fixture.HomeTeamId),
-        ToTeam(fixture.AwayTeam, fixture.AwayTeamId),
+        fixture.HomeTeam is null ? null : ToTeam(fixture.HomeTeam),
+        fixture.AwayTeam is null ? null : ToTeam(fixture.AwayTeam),
         fixture.ScheduledAtUtc,
         fixture.Status,
         fixture.HomeScore,
@@ -269,7 +275,10 @@ public static class SportsEndpoints
             .ThenByDescending(broadcast => QualityRank(broadcast.Channel!.Quality))
             .ThenBy(broadcast => broadcast.Channel!.Name)
             .Select(broadcast => ToBroadcast(broadcast, autoMatchThreshold))
-            .ToArray());
+            .ToArray(),
+        fixture.Competition?.Sport ?? "Soccer",
+        fixture.Name,
+        fixture.Venue);
 
     private static int QualityRank(string? quality) => quality?.ToUpperInvariant() switch
     {
@@ -280,8 +289,8 @@ public static class SportsEndpoints
         _ => 0
     };
 
-    private static TeamSummary ToTeam(Team? team, int id) =>
-        team is null ? new TeamSummary(id, "TBC", null, null, null) : new TeamSummary(team.Id, team.Name, team.ShortName, team.LogoUrl, team.Country);
+    private static TeamSummary ToTeam(Team team) =>
+        new(team.Id, team.Name, team.ShortName, team.LogoUrl, team.Country);
 
     private static BroadcastSummary ToBroadcast(Broadcast broadcast, int autoMatchThreshold) => new(
         broadcast.Id,
