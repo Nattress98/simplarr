@@ -350,7 +350,7 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
                 <div className="sport-row-broadcasts">
                   {fixture.broadcasts.length === 0
                     ? <span className="sport-row-nobroadcast">No channel matched</span>
-                    : fixture.broadcasts.slice(0, 3).map(broadcast => <button
+                    : fixture.broadcasts.map(broadcast => <button
                       type="button"
                       key={broadcast.id}
                       className={`sport-channel ${broadcast.isProvisional ? 'is-provisional' : ''}`}
@@ -361,7 +361,6 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
                       <span className="sport-channel-name">{broadcast.channelName}</span>
                       {broadcast.quality && <span className="sport-channel-tag">{broadcast.quality}</span>}
                     </button>)}
-                  {fixture.broadcasts.length > 3 && <span className="sport-channel-more">+{fixture.broadcasts.length - 3}</span>}
                 </div>
               </li>
             })}

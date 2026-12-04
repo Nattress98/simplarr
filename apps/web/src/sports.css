@@ -453,13 +453,6 @@
   letter-spacing: .04em;
 }
 
-.sport-channel-more {
-  padding: 4px 7px;
-  color: #8d8d96;
-  font-size: .7rem;
-  font-weight: 700;
-}
-
 .sport-loading,
 .sport-error {
   padding: 48px 20px;

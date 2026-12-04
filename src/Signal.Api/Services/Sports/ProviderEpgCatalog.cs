@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Signal.Api.Data;
 using Signal.Api.Models;
 using Signal.Api.Services.Providers;
@@ -23,10 +25,9 @@ public sealed class ProviderEpgCatalog(
     SignalDbContext db,
     IDataProtectionProvider protection,
     IHttpClientFactory clients,
+    IOptions<SportsOptions> options,
     ILogger<ProviderEpgCatalog> logger) : IProviderEpgCatalog
 {
-    private const int MaxXtreamChannels = 60;
-
     public async Task<IReadOnlyList<ChannelProgramme>> GetSportsProgrammesAsync(
         DateTime fromUtc,
         DateTime toUtc,
@@ -117,21 +118,36 @@ public sealed class ProviderEpgCatalog(
 
         var http = clients.CreateClient("providers");
         var client = new XtreamClient(http, server, credentials.Username, credentials.Password);
-        var results = new List<ChannelProgramme>();
+        var results = new ConcurrentBag<ChannelProgramme>();
 
-        foreach (var channel in channels.Where(channel => !string.IsNullOrWhiteSpace(channel.ExternalId)).Take(MaxXtreamChannels))
-        {
-            try
-            {
-                var programmes = await client.GetShortEpgAsync(channel.ExternalId!, cancellationToken);
-                results.AddRange(programmes.Select(programme => new ChannelProgramme(channel, programme)));
-            }
-            catch (Exception exception) when (exception is HttpRequestException or JsonException)
-            {
-                logger.LogDebug(exception, "Short EPG could not be loaded for channel {ChannelId}.", channel.Id);
-            }
-        }
+        var limit = Math.Max(0, options.Value.MaxEpgChannels);
+        var eligible = channels
+            .Where(channel => !string.IsNullOrWhiteSpace(channel.ExternalId))
+            .Take(limit)
+            .ToArray();
+        if (eligible.Length == 0) return [];
 
-        return results;
+        await Parallel.ForEachAsync(
+            eligible,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Max(1, options.Value.EpgRequestConcurrency),
+                CancellationToken = cancellationToken
+            },
+            async (channel, token) =>
+            {
+                try
+                {
+                    var programmes = await client.GetShortEpgAsync(channel.ExternalId!, token);
+                    foreach (var programme in programmes)
+                        results.Add(new ChannelProgramme(channel, programme));
+                }
+                catch (Exception exception) when (exception is HttpRequestException or JsonException)
+                {
+                    logger.LogDebug(exception, "Short EPG could not be loaded for channel {ChannelId}.", channel.Id);
+                }
+            });
+
+        return results.ToArray();
     }
 }

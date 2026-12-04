@@ -24,6 +24,11 @@
 - `SportsSyncBackgroundService` runs every `SyncIntervalHours`, creating a DI scope per run.
 - `POST /api/v1/sports/sync` triggers a manual sync; `{ "date": "YYYY-MM-DD" }` fetches just that UTC day, `{ fromUtc, toUtc }` fetches a range, and an empty body uses the configured window.
 
+### Broadcast coverage
+- Xtream EPG lookups cover up to `Sports:MaxEpgChannels` sports-like channels per provider (default 300), with `Sports:EpgRequestConcurrency` parallel requests (default 8).
+- Every matching channel is stored and returned; the schedule lists all of them, best confidence and quality first.
+- The Xtream short-EPG endpoint only exposes a short forward window, so distant fixtures legitimately have no programmes yet.
+
 ### API
 - `GET /api/v1/sports/competitions[/{id}]`
 - `GET /api/v1/sports/teams[/{id}]`, `GET /api/v1/sports/teams/{id}/fixtures`
@@ -34,7 +39,7 @@
 
 ### Frontend
 - `apps/web/src/sports.tsx` is a day-by-day schedule: prev/next day steps, a Today shortcut, a date picker, and per-day sync.
-- Fixtures are grouped by competition with kickoff time, team badges, score/status and inline channel buttons.
+- Fixtures are grouped by competition with kickoff time, team badges, score/status and inline channel buttons for every matched stream.
 - Filters: competition, team search, status, language, quality.
 - Broadcast buttons open the existing player through `App.tsx`; provisional matches use a dashed chip.
 

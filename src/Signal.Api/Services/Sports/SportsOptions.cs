@@ -26,6 +26,16 @@ public sealed class SportsOptions
     /// <summary>Confidence at or above which a broadcast is stored as provisional.</summary>
     public int ProvisionalMatchThreshold { get; set; } = 75;
 
+    /// <summary>
+    /// Maximum number of provider channels to query for EPG data during a sync.
+    /// Large providers can expose thousands of sports channels; querying all of them
+    /// would be slow, so the first N are used. Set higher to find more broadcasts.
+    /// </summary>
+    public int MaxEpgChannels { get; set; } = 300;
+
+    /// <summary>How many EPG requests may run in parallel per provider.</summary>
+    public int EpgRequestConcurrency { get; set; } = 8;
+
     /// <summary>Whether the background fixture synchroniser should run.</summary>
     public bool BackgroundSyncEnabled { get; set; } = true;
 }

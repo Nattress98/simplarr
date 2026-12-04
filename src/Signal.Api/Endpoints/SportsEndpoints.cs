@@ -138,8 +138,11 @@ public static class SportsEndpoints
             if (!string.IsNullOrWhiteSpace(language)) query = query.Where(item => item.Channel!.Language == language);
             if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Channel!.Quality == quality);
 
-            var broadcasts = await query.OrderBy(item => item.Channel!.Name)
-                .ToListAsync(cancellationToken);
+            var broadcasts = (await query.ToListAsync(cancellationToken))
+                .OrderByDescending(item => item.MatchConfidence)
+                .ThenByDescending(item => QualityRank(item.Channel!.Quality))
+                .ThenBy(item => item.Channel!.Name)
+                .ToArray();
             return Results.Ok(broadcasts.Select(item => ToBroadcast(item, options.Value.AutoMatchThreshold)).ToArray());
         });
 
@@ -260,9 +263,20 @@ public static class SportsEndpoints
         fixture.AwayScore,
         fixture.Broadcasts
             .Where(broadcast => broadcast.Channel is not null)
-            .OrderBy(broadcast => broadcast.Channel!.Name)
+            .OrderByDescending(broadcast => broadcast.MatchConfidence)
+            .ThenByDescending(broadcast => QualityRank(broadcast.Channel!.Quality))
+            .ThenBy(broadcast => broadcast.Channel!.Name)
             .Select(broadcast => ToBroadcast(broadcast, autoMatchThreshold))
             .ToArray());
+
+    private static int QualityRank(string? quality) => quality?.ToUpperInvariant() switch
+    {
+        "8K" or "4K" or "UHD" => 4,
+        "FHD" => 3,
+        "HD" => 2,
+        "SD" => 1,
+        _ => 0
+    };
 
     private static TeamSummary ToTeam(Team? team, int id) =>
         team is null ? new TeamSummary(id, "TBC", null, null, null) : new TeamSummary(team.Id, team.Name, team.ShortName, team.LogoUrl, team.Country);

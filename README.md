@@ -103,9 +103,11 @@ $env:Sports__FootballDataApiKey = 'your-football-data-token'
 dotnet run --project src/Signal.Api
 ```
 
-Fixtures synchronise in the background every `Sports__SyncIntervalHours` hours (default 6). The Sports page also exposes **Sync fixtures**, which calls `POST /api/v1/sports/sync`. Without a key the endpoint returns `providerConfigured: false` and the page stays empty; no demo fixtures are injected.
+Fixtures synchronise in the background every `Sports__SyncIntervalHours` hours (default 6). The Sports page also exposes **Sync fixtures**, which calls `POST /api/v1/sports/sync` for the selected day (`{ "date": "YYYY-MM-DD" }`); without a body the configured window is used. Without a key the endpoint returns `providerConfigured: false` and the page stays empty; no demo fixtures are injected.
 
-Broadcast matching uses the approved weighting for home team (30), away team (30), timing (20), competition (10) and football context (10). Programmes scoring at least `Sports__ProvisionalMatchThreshold` (75) are stored; scores below `Sports__AutoMatchThreshold` (90) are marked as provisional in API responses and the UI.
+Broadcast matching uses the approved weighting for home team (30), away team (30), timing (20), competition (10) and football context (10). Programmes scoring at least `Sports__ProvisionalMatchThreshold` (75) are stored; scores below `Sports__AutoMatchThreshold` (90) are marked as provisional in API responses and the UI. Every matching channel is returned and listed, ordered by confidence and then stream quality.
+
+EPG lookups cover up to `Sports__MaxEpgChannels` sports-like channels per provider (default 300), fetched `Sports__EpgRequestConcurrency` at a time (default 8). Raise the limit on large providers to discover more broadcasts; the Xtream short-EPG endpoint only returns a short forward window, so fixtures further out may have no programmes yet.
 
 Sports endpoints under `/api/v1/sports`:
 

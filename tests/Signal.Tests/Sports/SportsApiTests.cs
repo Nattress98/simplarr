@@ -127,6 +127,34 @@ public sealed class SportsApiTests
     }
 
     [Fact]
+    public async Task ListsEveryMatchedBroadcastForAFixture()
+    {
+        await using var factory = new SportsApiFactory();
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await SeedChannelAsync(factory, name: "Sky Sports Premier League", quality: "FHD", externalId: "sports-2");
+
+        var sync = await client.PostAsync("/api/v1/sports/sync", null);
+        Assert.Equal(HttpStatusCode.OK, sync.StatusCode);
+        var syncResult = await sync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, syncResult.GetProperty("broadcastCount").GetInt32());
+
+        var page = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        var fixture = page.GetProperty("items")[0];
+        var broadcasts = fixture.GetProperty("broadcasts").EnumerateArray().ToArray();
+        Assert.Equal(2, broadcasts.Length);
+        Assert.Equal(
+            new[] { "Sky Sports Premier League", "Sky Sports Main Event" },
+            broadcasts.Select(item => item.GetProperty("channelName").GetString()).ToArray());
+        Assert.All(broadcasts, item => Assert.Equal(100, item.GetProperty("matchConfidence").GetInt32()));
+        Assert.All(broadcasts, item => Assert.False(item.GetProperty("isProvisional").GetBoolean()));
+
+        var fixtureId = fixture.GetProperty("id").GetInt32();
+        var all = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts");
+        Assert.Equal(2, all.GetArrayLength());
+    }
+
+    [Fact]
     public async Task SyncReportsWhenNoProviderIsConfigured()
     {
         await using var factory = new SportsApiFactory(configured: false);
@@ -140,31 +168,40 @@ public sealed class SportsApiTests
         Assert.Equal(0, result.GetProperty("fixtureCount").GetInt32());
     }
 
-    private static async Task SeedChannelAsync(SportsApiFactory factory)
+    private static async Task SeedChannelAsync(
+        SportsApiFactory factory,
+        string name = "Sky Sports Main Event",
+        string language = "English",
+        string quality = "HD",
+        string externalId = "sports-1")
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
-        var provider = new IptvProvider
+        var provider = await db.Providers.FirstOrDefaultAsync(item => item.Name == "Test IPTV");
+        if (provider is null)
         {
-            Name = "Test IPTV",
-            Type = "m3u",
-            ProtectedCredentials = "unused",
-            CreatedAtUtc = DateTime.UtcNow
-        };
-        db.Providers.Add(provider);
-        await db.SaveChangesAsync();
+            provider = new IptvProvider
+            {
+                Name = "Test IPTV",
+                Type = "m3u",
+                ProtectedCredentials = "unused",
+                CreatedAtUtc = DateTime.UtcNow
+            };
+            db.Providers.Add(provider);
+            await db.SaveChangesAsync();
+        }
         db.Channels.Add(new LiveChannel
         {
             ProviderId = provider.Id,
-            SyncKey = "sports-test",
-            ExternalId = "sports-1",
-            OriginalName = "Sky Sports Main Event",
-            Name = "Sky Sports Main Event",
+            SyncKey = $"sports-test-{externalId}",
+            ExternalId = externalId,
+            OriginalName = name,
+            Name = name,
             Category = "Sports",
-            Language = "English",
-            Quality = "HD",
-            EpgChannelId = "sports.uk",
-            SearchText = "sky sports main event sports",
+            Language = language,
+            Quality = quality,
+            EpgChannelId = $"sports.{externalId}",
+            SearchText = $"{name} sports".ToLowerInvariant(),
             ProtectedStreamUrl = "unused",
             IsAvailable = true,
             LastSeenAtUtc = DateTime.UtcNow
@@ -217,7 +254,7 @@ public sealed class SportsApiTests
         public async Task<IReadOnlyList<ChannelProgramme>> GetSportsProgrammesAsync(
             DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
         {
-            var channel = await db.Channels.FirstAsync(cancellationToken);
+            var channels = await db.Channels.ToListAsync(cancellationToken);
             var programme = new EpgProgram(
                 "sports.uk",
                 "Premier League: Liverpool vs Manchester United",
@@ -225,7 +262,7 @@ public sealed class SportsApiTests
                 new DateTimeOffset(data.Kickoff, TimeSpan.Zero),
                 new DateTimeOffset(data.Kickoff.AddHours(2), TimeSpan.Zero),
                 false);
-            return [new ChannelProgramme(channel, programme)];
+            return channels.Select(channel => new ChannelProgramme(channel, programme)).ToArray();
         }
     }
 
