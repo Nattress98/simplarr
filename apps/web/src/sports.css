@@ -220,6 +220,7 @@
 .sport-datepick input:focus-visible,
 .sport-channel:focus-visible,
 .sport-channel-toggle:focus-visible,
+.sport-follow:focus-visible,
 .sport-cta:focus-visible {
   outline: 2px solid #ed3445;
   outline-offset: 1px;
@@ -278,6 +279,11 @@
   box-shadow: inset 3px 0 0 #ed3445;
 }
 
+.sport-row.is-soon {
+  background: linear-gradient(90deg, rgba(255, 204, 101, .1), transparent 45%);
+  box-shadow: inset 3px 0 0 #ffcc65;
+}
+
 .sport-row-time { grid-column: 1; }
 .sport-row-teams { grid-column: 2; }
 .sport-row-score { grid-column: 3; }
@@ -328,6 +334,7 @@
 .sport-status.half-time { background: #a32531; color: #fff; }
 .sport-status.finished { background: #22302a; color: #a6d7b8; }
 .sport-status.inactive { background: #2d2a22; color: #d9c48c; }
+.sport-status.soon { background: #3a2f17; color: #ffcc65; }
 
 .sport-row-teams {
   display: grid;
@@ -345,6 +352,24 @@
 }
 
 .sport-row-team.away { justify-content: flex-end; text-align: right; }
+
+.sport-follow {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #5f5f69;
+  background: transparent;
+  font-size: .86rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease;
+}
+
+.sport-follow:hover { color: #ffcc65; background: #28251f; }
+.sport-follow.is-following { color: #ffcc65; }
 
 .sport-team-badge {
   display: grid;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import './sports.css'
 
-type TeamSummary = {
+export type TeamSummary = {
   id: number
   name: string
   shortName: string | null
@@ -69,7 +69,7 @@ type SyncResult = {
 }
 
 const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 100, competitions: [], languages: [], qualities: [] }
-const statuses = ['Scheduled', 'Live', 'Half-time', 'Finished', 'Postponed', 'Cancelled', 'Suspended']
+const SOON_WINDOW_MS = 15 * 60 * 1000
 
 function utcDateKey(date = new Date()) {
   return date.toISOString().slice(0, 10)
@@ -122,6 +122,53 @@ function statusLabel(status: string) {
   if (value === 'cancelled') return 'Cancelled'
   if (value === 'suspended') return 'Suspended'
   return ''
+}
+
+// Competitions are grouped in the order fans usually look for them:
+// Premier League, internationals, Champions League, other cups, Championship,
+// La Liga, then everything else alphabetically.
+function competitionRank(name: string) {
+  const value = name.toLocaleLowerCase()
+  if (value.includes('premier league')) return 0
+  if (value.includes('champions league')) return 2
+  if (value.includes('europa') || value.includes('conference league') || value.includes('fa cup') ||
+      value.includes('league cup') || value.includes('carabao') || value.includes('community shield') ||
+      value.includes('copa del rey') || value.includes('coupe de france') || value.includes('dfb-pokal')) return 3
+  if (value.includes('world cup') || value.includes('international') || value.includes('european championship') ||
+      value.includes('nations league') || value.includes('copa america') || value.includes('copa américa') ||
+      value.includes('africa cup') || value.includes('friendlies') || /(^|\s)euro(\s|$)/.test(value)) return 1
+  if (value.includes('championship')) return 4
+  if (value.includes('la liga') || value.includes('laliga') || value.includes('primera division') || value.includes('primera división')) return 5
+  return 6
+}
+
+function compareCompetitions(a: string, b: string) {
+  return competitionRank(a) - competitionRank(b) || a.localeCompare(b)
+}
+
+function kickoffState(fixture: FixtureSummary, now: number) {
+  const status = fixture.status.toLocaleLowerCase()
+  const live = status === 'live' || status === 'half-time'
+  const inactive = status === 'finished' || status === 'postponed' || status === 'cancelled' || status === 'suspended'
+  const diff = new Date(fixture.scheduledAtUtc).getTime() - now
+  const soon = !live && !inactive && status === 'scheduled' && diff > 0 && diff <= SOON_WINDOW_MS
+  return { live, soon, diff }
+}
+
+function soonLabel(diff: number) {
+  const minutes = Math.ceil(diff / 60000)
+  return minutes <= 1 ? 'Starting soon' : `In ${minutes}m`
+}
+
+function FollowButton({ team, following, onToggle }: { team: TeamSummary; following: boolean; onToggle: () => void }) {
+  return <button
+    type="button"
+    className={`sport-follow ${following ? 'is-following' : ''}`}
+    aria-pressed={following}
+    aria-label={`${following ? 'Unfollow' : 'Follow'} ${team.name}`}
+    title={`${following ? 'Unfollow' : 'Follow'} ${team.name}`}
+    onClick={onToggle}
+  >{following ? '★' : '☆'}</button>
 }
 
 function TeamBadge({ team }: { team: TeamSummary }) {
@@ -211,7 +258,13 @@ function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onP
   </>
 }
 
-function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broadcast: SportsBroadcast) => void }) {
+function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initialTeam = '' }: {
+  accessToken: string
+  onPlay: (broadcast: SportsBroadcast) => void
+  followedTeams: TeamSummary[]
+  onToggleFollow: (team: TeamSummary) => void
+  initialTeam?: string
+}) {
   const [page, setPage] = useState<FixturePage>(emptyPage)
   const [day, setDay] = useState(() => utcDateKey())
   const [loading, setLoading] = useState(false)
@@ -219,10 +272,10 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
   const [reloadVersion, setReloadVersion] = useState(0)
 
   const [competitionId, setCompetitionId] = useState('')
-  const [team, setTeam] = useState('')
-  const [status, setStatus] = useState('')
+  const [team, setTeam] = useState(initialTeam)
   const [language, setLanguage] = useState('')
   const [quality, setQuality] = useState('')
+  const [now, setNow] = useState(() => Date.now())
 
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
@@ -247,7 +300,6 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
       const params = new URLSearchParams({ date: day, pageSize: '100' })
       if (competitionId) params.set('competitionId', competitionId)
       if (team.trim()) params.set('team', team.trim())
-      if (status) params.set('status', status)
       if (language) params.set('language', language)
       if (quality) params.set('quality', quality)
       try {
@@ -263,7 +315,14 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
       }
     }, team ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [day, competitionId, team, status, language, quality, headers, reloadVersion])
+  }, [day, competitionId, team, language, quality, headers, reloadVersion])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => { setTeam(initialTeam) }, [initialTeam])
 
   const sync = async () => {
     setSyncing(true)
@@ -296,7 +355,6 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
   const resetFilters = () => {
     setCompetitionId('')
     setTeam('')
-    setStatus('')
     setLanguage('')
     setQuality('')
   }
@@ -320,10 +378,10 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
       if (existing) existing.push(fixture)
       else byCompetition.set(key, [fixture])
     }
-    return [...byCompetition.entries()]
+    return [...byCompetition.entries()].sort((a, b) => compareCompetitions(a[0], b[0]))
   }, [page.items])
 
-  const filtersActive = Boolean(competitionId || team || status || language || quality)
+  const filtersActive = Boolean(competitionId || team || language || quality)
   const today = utcDateKey()
   const broadcastCount = page.items.reduce((count, fixture) => count + fixture.broadcasts.length, 0)
   const isToday = day === today
@@ -362,17 +420,11 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
         <label>Competition
           <select value={competitionId} onChange={event => setCompetitionId(event.target.value)}>
             <option value="">All competitions</option>
-            {page.competitions.map(competition => <option key={competition.id} value={competition.id}>{competition.name}</option>)}
+            {[...page.competitions].sort((a, b) => compareCompetitions(a.name, b.name)).map(competition => <option key={competition.id} value={competition.id}>{competition.name}</option>)}
           </select>
         </label>
         <label>Team
           <input type="search" placeholder="Search a team" value={team} onChange={event => setTeam(event.target.value)} />
-        </label>
-        <label>Status
-          <select value={status} onChange={event => setStatus(event.target.value)}>
-            <option value="">Any status</option>
-            {statuses.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
         </label>
         <label>Language
           <select value={language} onChange={event => setLanguage(event.target.value)}>
@@ -413,22 +465,27 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
           <ul className="sport-rows">
             {fixtures.map(fixture => {
               const state = statusClass(fixture.status)
-              const live = state === 'live' || state === 'half-time'
+              const { live, soon, diff } = kickoffState(fixture, now)
               const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
               const label = statusLabel(fixture.status)
-              return <li className={`sport-row ${live ? 'is-live' : ''}`} key={fixture.id}>
+              const homeFollowing = followedTeams.some(item => item.id === fixture.homeTeam.id)
+              const awayFollowing = followedTeams.some(item => item.id === fixture.awayTeam.id)
+              return <li className={`sport-row ${live ? 'is-live' : ''} ${soon ? 'is-soon' : ''}`} key={fixture.id}>
                 <div className="sport-row-time">
                   <strong>{formatTime(fixture.scheduledAtUtc)}</strong>
                   {label && <span className={`sport-status ${state}`}>{live && <i aria-hidden="true" />}{label}</span>}
+                  {soon && <span className="sport-status soon">{soonLabel(diff)}</span>}
                 </div>
 
                 <div className="sport-row-teams">
                   <span className="sport-row-team">
                     <TeamBadge team={fixture.homeTeam} />
                     <span className="sport-team-name">{fixture.homeTeam.name}</span>
+                    <FollowButton team={fixture.homeTeam} following={homeFollowing} onToggle={() => onToggleFollow(fixture.homeTeam)} />
                   </span>
                   <span className="sport-row-versus" aria-hidden="true">v</span>
                   <span className="sport-row-team away">
+                    <FollowButton team={fixture.awayTeam} following={awayFollowing} onToggle={() => onToggleFollow(fixture.awayTeam)} />
                     <span className="sport-team-name">{fixture.awayTeam.name}</span>
                     <TeamBadge team={fixture.awayTeam} />
                   </span>

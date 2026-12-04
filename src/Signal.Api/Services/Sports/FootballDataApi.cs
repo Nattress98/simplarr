@@ -23,8 +23,14 @@ public sealed class FootballDataApi(
     {
         ["PL"] = ("England", "Europe"),
         ["ELC"] = ("England", "Europe"),
+        ["FAC"] = ("England", "Europe"),
+        ["FLC"] = ("England", "Europe"),
+        ["COM"] = ("England", "Europe"),
         ["CL"] = ("Europe", "Europe"),
         ["EL"] = ("Europe", "Europe"),
+        // football-data.org uses UCL for the UEFA Conference League; the
+        // Champions League code is CL.
+        ["UCL"] = ("Europe", "Europe"),
         ["EC"] = ("Europe", "Europe"),
         ["WC"] = ("International", "International"),
         ["PD"] = ("Spain", "Europe"),

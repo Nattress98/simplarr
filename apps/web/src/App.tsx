@@ -4,7 +4,8 @@ import './auth.css'
 import './providers.css'
 import './live.css'
 import './sports.css'
-import SportPage, { type SportsBroadcast } from './sports'
+import SportPage, { type SportsBroadcast, type TeamSummary } from './sports'
+import HomeDashboard from './home'
 
 type Installation = {
   name: string
@@ -52,6 +53,16 @@ function App() {
   const [favoriteCategories, setFavoriteCategories] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('signal.favoriteCategories') ?? '[]') as string[] } catch { return [] }
   })
+  const [followedTeams, setFollowedTeams] = useState<TeamSummary[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('signal.followedTeams') ?? '[]') as unknown
+      return Array.isArray(stored)
+        ? stored.filter((item): item is TeamSummary => Boolean(item) && typeof item === 'object' &&
+          typeof (item as TeamSummary).id === 'number' && typeof (item as TeamSummary).name === 'string')
+        : []
+    } catch { return [] }
+  })
+  const [sportsTeam, setSportsTeam] = useState('')
   const [channelPageNumber, setChannelPageNumber] = useState(1)
   const [channelReloadVersion, setChannelReloadVersion] = useState(0)
   const [channelsLoading, setChannelsLoading] = useState(false)
@@ -125,6 +136,7 @@ function App() {
   }, [appPage, apiState, authScreen, accessToken, channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality, channelPageNumber, channelReloadVersion])
 
   useEffect(() => { localStorage.setItem('signal.favoriteCategories', JSON.stringify(favoriteCategories)) }, [favoriteCategories])
+  useEffect(() => { localStorage.setItem('signal.followedTeams', JSON.stringify(followedTeams)) }, [followedTeams])
 
   useEffect(() => {
     let active = true
@@ -245,6 +257,7 @@ function App() {
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
+    setSportsTeam('')
     setAppPage('sports')
     window.history.replaceState(null, '', '#sports')
   }
@@ -320,11 +333,32 @@ function App() {
       country: null,
       channelNumber: null,
       epgChannelId: null,
-      isFavorite: false,
+      isFavorite: broadcast.isFavorite,
       lastSeenAtUtc: new Date().toISOString()
     })
     setAppPage('live')
     window.history.replaceState(null, '', '#live')
+  }
+
+  const openCategory = (category: string) => {
+    setChannelCategory(category)
+    setChannelPageNumber(1)
+    setAppPage('live')
+    window.history.replaceState(null, '', '#live')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const openTeam = (team: TeamSummary) => {
+    setSportsTeam(team.name)
+    setAppPage('sports')
+    window.history.replaceState(null, '', '#sports')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const toggleFollowedTeam = (team: TeamSummary) => {
+    setFollowedTeams(current => current.some(item => item.id === team.id)
+      ? current.filter(item => item.id !== team.id)
+      : [...current, team])
   }
 
   const openGuide = (channel: LiveChannel) => {
@@ -473,17 +507,29 @@ function App() {
           <p className="eyebrow"><span className="live-dot" /> YOUR IPTV, IN FOCUS</p>
           <h1>Find the game.<br /><span>Choose your view.</span></h1>
           <p className="intro">Bring your channels together and find every broadcast for the fixtures you follow.</p>
-          <button className="primary-button hero-cta" type="button" onClick={openSetup}>
-            {authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
+          <button className="primary-button hero-cta" type="button" onClick={() => providers.length > 0 ? openCategory('') : openSetup()}>
+            {providers.length > 0 ? 'Browse live TV' : authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
           </button>
         </div>
         <div className="match-panel" aria-label="Sports discovery preview">
           <div className="panel-top"><span className="live-label"><i /> LIVE NOW</span><span className="panel-date">TONIGHT · 20:00</span></div>
           <div className="matchup"><div className="team"><span className="team-badge red">M</span><span>Manchester<br />United</span></div><span className="versus">VS</span><div className="team away"><span className="team-badge blue">C</span><span>Chelsea</span></div></div>
-          <div className="broadcast"><span className="broadcast-icon">▶</span><span><strong>Broadcasts appear here</strong><small>Connect a provider to explore channels</small></span><span className="broadcast-count">—</span></div>
+          <div className="broadcast"><span className="broadcast-icon">▶</span><span><strong>{providers.length > 0 ? 'Your channels are ready' : 'Broadcasts appear here'}</strong><small>{providers.length > 0 ? 'Jump into Live TV or use the dashboard below' : 'Connect a provider to explore channels'}</small></span><span className="broadcast-count">—</span></div>
         </div>
         <div className="hero-glow" />
       </section>
+      {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated') && <HomeDashboard
+        accessToken={accessToken}
+        favoriteCategories={favoriteCategories}
+        followedTeams={followedTeams}
+        reloadVersion={channelReloadVersion}
+        syncing={syncBusy}
+        onPlay={channel => playChannel(channel)}
+        onOpenCategory={openCategory}
+        onOpenTeam={openTeam}
+        onToggleFollow={toggleFollowedTeam}
+        onSync={() => void syncProviders()}
+      />}
       <section className="connection" id="providers" ref={providerSectionRef}>
         {(authScreen === 'off' || authScreen === 'authenticated') && <div className="provider-section-heading">
           <div><p className="eyebrow">YOUR INSTALLATION</p><h2>Your TV providers</h2><p className="provider-section-description">Connect an M3U playlist or Xtream account to bring your channels into Signal.</p></div>
@@ -532,7 +578,7 @@ function App() {
           {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
         </div>}
       </section></>}
-      {appPage === 'sports' && <SportPage accessToken={accessToken} onPlay={playSportsBroadcast} />}
+      {appPage === 'sports' && <SportPage key={sportsTeam} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} initialTeam={sportsTeam} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
         {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
         <div className="live-filters" aria-label="Filter channels">

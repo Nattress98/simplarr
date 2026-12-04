@@ -60,6 +60,48 @@ public sealed class FootballDataApiTests
     }
 
     [Fact]
+    public async Task MapsFaCupAndConferenceLeagueAreas()
+    {
+        const string payload = """
+            {
+              "matches": [
+                {
+                  "id": 500001,
+                  "utcDate": "2026-12-10T19:45:00Z",
+                  "status": "SCHEDULED",
+                  "competition": { "id": 2055, "name": "FA Cup", "code": "FAC" },
+                  "homeTeam": { "id": 1, "name": "Wimborne Town FC" },
+                  "awayTeam": { "id": 2, "name": "Bradford City FC" }
+                },
+                {
+                  "id": 500002,
+                  "utcDate": "2026-12-10T20:00:00Z",
+                  "status": "SCHEDULED",
+                  "competition": { "id": 2154, "name": "UEFA Conference League", "code": "UCL" },
+                  "homeTeam": { "id": 3, "name": "Fiorentina" },
+                  "awayTeam": { "id": 4, "name": "Rapid Wien" }
+                }
+              ]
+            }
+            """;
+        var handler = new StubHandler(payload);
+        var api = new FootballDataApi(
+            new StubHttpClientFactory(handler),
+            Options.Create(new SportsOptions { FootballDataApiKey = "test-key" }),
+            NullLogger<FootballDataApi>.Instance);
+
+        var snapshot = await api.GetSnapshotAsync(new DateTime(2026, 12, 10), new DateTime(2026, 12, 11));
+
+        var faCup = Assert.Single(snapshot.Competitions, item => item.Code == "FAC");
+        Assert.Equal("England", faCup.Country);
+        Assert.Equal("Europe", faCup.Region);
+        var conference = Assert.Single(snapshot.Competitions, item => item.Code == "UCL");
+        Assert.Equal("Europe", conference.Country);
+        Assert.Equal("Europe", conference.Region);
+        Assert.Equal(2, snapshot.Fixtures.Count);
+    }
+
+    [Fact]
     public async Task ReturnsEmptySnapshotWithoutCallingTheApiWhenNoKeyIsConfigured()
     {
         var handler = new StubHandler("{}");

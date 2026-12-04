@@ -45,8 +45,17 @@
 - Fixtures are grouped by competition with kickoff time, team badges, score/status and a full-width stream section below the match row.
 - The stream section previews three distinct channels with full names and expands in place to show every matched stream; expanded items use a responsive grid and favourite channels carry a star.
 - Favourite channels (stored on the channel) sort first, then channels in a favourite category (`signal.favoriteCategories` in `localStorage`), then the API's confidence/quality order.
-- Filters: competition, team search, status, language, quality.
+- Competitions are grouped Premier League → internationals → Champions League → Europa/Conference/FA Cup → Championship → La Liga → everything else alphabetically; the competition filter uses the same order.
+- Filters: competition, team search, language, quality. The status filter was removed.
+- Fixtures live now use the red live treatment; fixtures within 15 minutes of kickoff use an amber "In Nm" treatment. A 30-second ticker keeps both current.
+- Each team has a follow star; followed teams persist in `signal.followedTeams` (`localStorage`).
 - Broadcast buttons open the existing player through `App.tsx`; provisional matches use a dashed chip.
+
+### Home dashboard
+- `apps/web/src/home.tsx` renders when at least one provider exists and the user can use the app.
+- Favourite channels show the current and next programme from `/api/v1/channels/{id}/epg`, with a play button.
+- Favourite category chips open Live TV with the category preselected.
+- Followed teams show their next fixture from `/api/v1/sports/fixtures?teamId=...&from=...` and open the Sports schedule filtered to that team.
 
 ### Tests
 - `tests/Signal.Tests/Sports/SportsBroadcastMatcherTests.cs`
@@ -78,9 +87,9 @@ Notes from the run:
 - Fix: use the provider's XMLTV guide in one request. The live guide is ~252 MB uncompressed and downloads in ~22s; the app's compressed request completed in ~8s. Parsing filters to the sports channels' EPG ids.
 - Result: 1,264 broadcasts for the 8-day background window and 149 for today. Sheffield United v West Ham now lists 34 streams, including `VIP ★ SKY SPORTS MAIN EVENT 8K UHD`, `UK ★ SKY SPORTS MAIN EVENT FHD` and `UK ★ SKY SPORTS MAIN EVENT SD`.
 - The XMLTV parser now accepts a `DOCTYPE` and no longer skips the programme immediately after a filtered-out one.
+- Home dashboard verified live: 8 favourite channels with now/next, category shortcut opened Live TV pre-filtered, and a followed Sheffield United showed Millwall away on Tue 8 Dec.
 
 ## Remaining ideas
-- Team favourites and followed-competition preferences.
 - Persist XMLTV programmes instead of fetching EPG during sync.
 - Expose provider/sports configuration in Settings rather than environment variables.
 - Live score polling more frequently than the fixture sync interval.
