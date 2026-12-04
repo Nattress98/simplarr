@@ -25,7 +25,7 @@
 - `POST /api/v1/sports/sync` triggers a manual sync; `{ "date": "YYYY-MM-DD" }` fetches just that UTC day, `{ fromUtc, toUtc }` fetches a range, and an empty body uses the configured window.
 
 ### Broadcast coverage
-- Xtream EPG lookups cover up to `Sports:MaxEpgChannels` sports-like channels per provider (default 300), with `Sports:EpgRequestConcurrency` parallel requests (default 8).
+- Xtream EPG lookups cover every sports-like channel on the provider by default, with `Sports:EpgRequestConcurrency` parallel requests (default 8). Set `Sports:MaxEpgChannels` to a positive value to cap requests on slow providers.
 - Every matching channel is stored and returned; the schedule lists all of them, best confidence and quality first.
 - The Xtream short-EPG endpoint only exposes a short forward window, so distant fixtures legitimately have no programmes yet.
 

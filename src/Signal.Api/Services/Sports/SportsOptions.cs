@@ -28,10 +28,10 @@ public sealed class SportsOptions
 
     /// <summary>
     /// Maximum number of provider channels to query for EPG data during a sync.
-    /// Large providers can expose thousands of sports channels; querying all of them
-    /// would be slow, so the first N are used. Set higher to find more broadcasts.
+    /// Zero (the default) queries every sports-like channel. Set a positive value
+    /// to cap requests for slow or rate-limited providers.
     /// </summary>
-    public int MaxEpgChannels { get; set; } = 300;
+    public int MaxEpgChannels { get; set; }
 
     /// <summary>How many EPG requests may run in parallel per provider.</summary>
     public int EpgRequestConcurrency { get; set; } = 8;

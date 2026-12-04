@@ -120,15 +120,15 @@ public sealed class ProviderEpgCatalog(
         var client = new XtreamClient(http, server, credentials.Username, credentials.Password);
         var results = new ConcurrentBag<ChannelProgramme>();
 
-        var limit = Math.Max(0, options.Value.MaxEpgChannels);
+        var limit = options.Value.MaxEpgChannels;
         var eligible = channels
-            .Where(channel => !string.IsNullOrWhiteSpace(channel.ExternalId))
-            .Take(limit)
-            .ToArray();
-        if (eligible.Length == 0) return [];
+            .Where(channel => !string.IsNullOrWhiteSpace(channel.ExternalId));
+        if (limit > 0) eligible = eligible.Take(limit);
+        var targets = eligible.ToArray();
+        if (targets.Length == 0) return [];
 
         await Parallel.ForEachAsync(
-            eligible,
+            targets,
             new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Max(1, options.Value.EpgRequestConcurrency),

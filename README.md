@@ -107,7 +107,7 @@ Fixtures synchronise in the background every `Sports__SyncIntervalHours` hours (
 
 Broadcast matching uses the approved weighting for home team (30), away team (30), timing (20), competition (10) and football context (10). Programmes scoring at least `Sports__ProvisionalMatchThreshold` (75) are stored; scores below `Sports__AutoMatchThreshold` (90) are marked as provisional in API responses and the UI. Every matching channel is returned and listed, ordered by confidence and then stream quality.
 
-EPG lookups cover up to `Sports__MaxEpgChannels` sports-like channels per provider (default 300), fetched `Sports__EpgRequestConcurrency` at a time (default 8). Raise the limit on large providers to discover more broadcasts; the Xtream short-EPG endpoint only returns a short forward window, so fixtures further out may have no programmes yet.
+EPG lookups cover every sports-like channel on the provider by default, fetched `Sports__EpgRequestConcurrency` at a time (default 8). On slow or rate-limited providers, set `Sports__MaxEpgChannels` to a positive number to cap how many channels are queried. The Xtream short-EPG endpoint only returns a short forward window, so fixtures further out may have no programmes yet.
 
 Sports endpoints under `/api/v1/sports`:
 
