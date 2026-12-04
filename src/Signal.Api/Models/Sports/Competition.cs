@@ -12,6 +12,7 @@ public sealed class Competition
     public string? LogoUrl { get; set; }
     public string? Region { get; set; }
     public string? Country { get; set; }
+    public string Sport { get; set; } = "Soccer";
     public DateTime CreatedAtUtc { get; set; }
 }
 
@@ -22,7 +23,8 @@ public sealed record CompetitionSummary(
     string? Code,
     string? LogoUrl,
     string? Region,
-    string? Country);
+    string? Country,
+    string Sport = "Soccer");
 
 /// <summary>Page of competitions.</summary>
 public sealed record CompetitionPage(

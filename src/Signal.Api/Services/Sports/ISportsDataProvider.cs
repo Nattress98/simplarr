@@ -23,7 +23,8 @@ public sealed record ExternalCompetition(
     string? Code,
     string? Country,
     string? Region,
-    string? LogoUrl);
+    string? LogoUrl,
+    string Sport = "Soccer");
 
 /// <summary>Provider-neutral team record.</summary>
 public sealed record ExternalTeam(
@@ -33,16 +34,22 @@ public sealed record ExternalTeam(
     string? LogoUrl,
     string? Country);
 
-/// <summary>Provider-neutral fixture record.</summary>
+/// <summary>
+/// Provider-neutral fixture record. Team identifiers are optional so that
+/// non-team events such as golf rounds and Formula 1 sessions can be imported
+/// with a <see cref="Name"/> and <see cref="Venue"/> instead.
+/// </summary>
 public sealed record ExternalFixture(
     string ExternalId,
     string CompetitionExternalId,
-    string HomeTeamExternalId,
-    string AwayTeamExternalId,
+    string? HomeTeamExternalId,
+    string? AwayTeamExternalId,
     DateTime ScheduledAtUtc,
     string Status,
     int? HomeScore,
-    int? AwayScore);
+    int? AwayScore,
+    string? Name = null,
+    string? Venue = null);
 
 /// <summary>A complete snapshot from an external fixture provider.</summary>
 public sealed record SportsDataSnapshot(

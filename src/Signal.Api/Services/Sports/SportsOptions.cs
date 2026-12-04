@@ -11,6 +11,28 @@ public sealed class SportsOptions
     /// <summary>Base address for the football-data.org API.</summary>
     public string FootballDataBaseUrl { get; set; } = "https://api.football-data.org";
 
+    /// <summary>
+    /// Whether TheSportsDB should supplement the primary provider with extra
+    /// competitions and non-football sports. The primary provider always wins
+    /// when both sources describe the same fixture.
+    /// </summary>
+    public bool TheSportsDbEnabled { get; set; } = true;
+
+    /// <summary>TheSportsDB API key. The public test key is 123.</summary>
+    public string TheSportsDbApiKey { get; set; } = "123";
+
+    /// <summary>Base address for TheSportsDB.</summary>
+    public string TheSportsDbBaseUrl { get; set; } = "https://www.thesportsdb.com";
+
+    /// <summary>Non-football sports to import from TheSportsDB.</summary>
+    public string[] TheSportsDbSports { get; set; } = ["Golf", "Motorsport"];
+
+    /// <summary>Extra soccer league ids to import from TheSportsDB (FA Cup, Europa League).</summary>
+    public string[] TheSportsDbLeagues { get; set; } = ["4482", "4481"];
+
+    /// <summary>How many TheSportsDB day requests may run in parallel.</summary>
+    public int TheSportsDbConcurrency { get; set; } = 2;
+
     /// <summary>How often the background service synchronises fixtures.</summary>
     public int SyncIntervalHours { get; set; } = 6;
 

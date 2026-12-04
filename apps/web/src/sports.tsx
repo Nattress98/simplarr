@@ -31,13 +31,16 @@ type FixtureSummary = {
   id: number
   competitionId: number
   competitionName: string
-  homeTeam: TeamSummary
-  awayTeam: TeamSummary
+  homeTeam: TeamSummary | null
+  awayTeam: TeamSummary | null
   scheduledAtUtc: string
   status: string
   homeScore: number | null
   awayScore: number | null
   broadcasts: SportsBroadcast[]
+  sport: string
+  name: string | null
+  venue: string | null
 }
 
 type CompetitionSummary = {
@@ -47,6 +50,7 @@ type CompetitionSummary = {
   logoUrl: string | null
   region: string | null
   country: string | null
+  sport: string
 }
 
 type FixturePage = {
@@ -57,6 +61,7 @@ type FixturePage = {
   competitions: CompetitionSummary[]
   languages: string[]
   qualities: string[]
+  sports: string[]
 }
 
 type SyncResult = {
@@ -68,7 +73,7 @@ type SyncResult = {
   syncedAtUtc: string
 }
 
-const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 100, competitions: [], languages: [], qualities: [] }
+const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 100, competitions: [], languages: [], qualities: [], sports: [] }
 const SOON_WINDOW_MS = 15 * 60 * 1000
 
 function utcDateKey(date = new Date()) {
@@ -258,12 +263,18 @@ function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onP
   </>
 }
 
-function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initialTeam = '' }: {
+function SportPage({
+  accessToken, onPlay, followedTeams, onToggleFollow, followedSports, onToggleSport,
+  initialTeam = '', initialSport = ''
+}: {
   accessToken: string
   onPlay: (broadcast: SportsBroadcast) => void
   followedTeams: TeamSummary[]
   onToggleFollow: (team: TeamSummary) => void
+  followedSports: string[]
+  onToggleSport: (sport: string) => void
   initialTeam?: string
+  initialSport?: string
 }) {
   const [page, setPage] = useState<FixturePage>(emptyPage)
   const [day, setDay] = useState(() => utcDateKey())
@@ -273,6 +284,7 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
 
   const [competitionId, setCompetitionId] = useState('')
   const [team, setTeam] = useState(initialTeam)
+  const [sport, setSport] = useState(initialSport)
   const [language, setLanguage] = useState('')
   const [quality, setQuality] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -300,6 +312,7 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
       const params = new URLSearchParams({ date: day, pageSize: '100' })
       if (competitionId) params.set('competitionId', competitionId)
       if (team.trim()) params.set('team', team.trim())
+      if (sport) params.set('sport', sport)
       if (language) params.set('language', language)
       if (quality) params.set('quality', quality)
       try {
@@ -315,7 +328,7 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
       }
     }, team ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [day, competitionId, team, language, quality, headers, reloadVersion])
+  }, [day, competitionId, team, sport, language, quality, headers, reloadVersion])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000)
@@ -323,6 +336,7 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
   }, [])
 
   useEffect(() => { setTeam(initialTeam) }, [initialTeam])
+  useEffect(() => { setSport(initialSport) }, [initialSport])
 
   const sync = async () => {
     setSyncing(true)
@@ -355,6 +369,7 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
   const resetFilters = () => {
     setCompetitionId('')
     setTeam('')
+    setSport('')
     setLanguage('')
     setQuality('')
   }
@@ -371,17 +386,20 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
   useEffect(() => { setExpandedFixtures(new Set()) }, [day])
 
   const groups = useMemo(() => {
-    const byCompetition = new Map<string, FixtureSummary[]>()
+    const byCompetition = new Map<string, { name: string; sport: string; fixtures: FixtureSummary[] }>()
     for (const fixture of page.items) {
       const key = fixture.competitionName || 'Other'
       const existing = byCompetition.get(key)
-      if (existing) existing.push(fixture)
-      else byCompetition.set(key, [fixture])
+      if (existing) existing.fixtures.push(fixture)
+      else byCompetition.set(key, { name: key, sport: fixture.sport || 'Soccer', fixtures: [fixture] })
     }
-    return [...byCompetition.entries()].sort((a, b) => compareCompetitions(a[0], b[0]))
-  }, [page.items])
+    return [...byCompetition.values()].sort((a, b) => {
+      const followed = Number(followedSports.includes(b.sport)) - Number(followedSports.includes(a.sport))
+      return followed || compareCompetitions(a.name, b.name)
+    })
+  }, [page.items, followedSports])
 
-  const filtersActive = Boolean(competitionId || team || language || quality)
+  const filtersActive = Boolean(competitionId || team || sport || language || quality)
   const today = utcDateKey()
   const broadcastCount = page.items.reduce((count, fixture) => count + fixture.broadcasts.length, 0)
   const isToday = day === today
@@ -390,9 +408,9 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
     <section className="sport-page" aria-label="Sports">
       <header className="sport-page-header">
         <div>
-          <p className="sport-eyebrow">FOOTBALL</p>
+          <p className="sport-eyebrow">SPORTS</p>
           <h1>What's on {isToday ? 'today' : dayLabel(day).toLocaleLowerCase()}.</h1>
-          <p className="sport-subtitle">Every fixture is matched to your provider EPG, so the channels listed are the ones actually showing the game.</p>
+          <p className="sport-subtitle">Football, golf and motorsport, matched to your provider EPG so the channels listed are the ones actually showing it.</p>
         </div>
         <button type="button" className="sport-sync" onClick={() => void sync()} disabled={syncing}>
           {syncing ? 'Syncing…' : 'Sync fixtures'} <span aria-hidden="true">↻</span>
@@ -417,6 +435,12 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
       </div>
 
       <div className="sport-filters" aria-label="Fixture filters">
+        <label>Sport
+          <select value={sport} onChange={event => setSport(event.target.value)}>
+            <option value="">All sports</option>
+            {page.sports.map(value => <option key={value} value={value}>{followedSports.includes(value) ? `★ ${value}` : value}</option>)}
+          </select>
+        </label>
         <label>Competition
           <select value={competitionId} onChange={event => setCompetitionId(event.target.value)}>
             <option value="">All competitions</option>
@@ -457,57 +481,74 @@ function SportPage({ accessToken, onPlay, followedTeams, onToggleFollow, initial
       </div>}
 
       {page.items.length > 0 && <div className="sport-schedule">
-        {groups.map(([competition, fixtures]) => <section className="sport-group" key={competition} aria-label={competition}>
-          <h2 className="sport-group-title">
-            {competition}
-            <span>{fixtures.length} match{fixtures.length === 1 ? '' : 'es'}</span>
-          </h2>
-          <ul className="sport-rows">
-            {fixtures.map(fixture => {
-              const state = statusClass(fixture.status)
-              const { live, soon, diff } = kickoffState(fixture, now)
-              const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
-              const label = statusLabel(fixture.status)
-              const homeFollowing = followedTeams.some(item => item.id === fixture.homeTeam.id)
-              const awayFollowing = followedTeams.some(item => item.id === fixture.awayTeam.id)
-              return <li className={`sport-row ${live ? 'is-live' : ''} ${soon ? 'is-soon' : ''}`} key={fixture.id}>
-                <div className="sport-row-time">
-                  <strong>{formatTime(fixture.scheduledAtUtc)}</strong>
-                  {label && <span className={`sport-status ${state}`}>{live && <i aria-hidden="true" />}{label}</span>}
-                  {soon && <span className="sport-status soon">{soonLabel(diff)}</span>}
-                </div>
+        {groups.map(group => {
+          const sportFollowing = followedSports.includes(group.sport)
+          return <section className="sport-group" key={group.name} aria-label={group.name}>
+            <h2 className="sport-group-title">
+              <span className="sport-group-name">{group.name}</span>
+              <span className="sport-group-meta">{group.fixtures.length} match{group.fixtures.length === 1 ? '' : 'es'}</span>
+              <button
+                type="button"
+                className={`sport-sport-follow ${sportFollowing ? 'is-following' : ''}`}
+                aria-pressed={sportFollowing}
+                title={`${sportFollowing ? 'Unfollow' : 'Follow'} ${group.sport}`}
+                onClick={() => onToggleSport(group.sport)}
+              >{sportFollowing ? '★' : '☆'} <span>{group.sport}</span></button>
+            </h2>
+            <ul className="sport-rows">
+              {group.fixtures.map(fixture => {
+                const state = statusClass(fixture.status)
+                const { live, soon, diff } = kickoffState(fixture, now)
+                const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
+                const label = statusLabel(fixture.status)
+                const homeTeam = fixture.homeTeam
+                const awayTeam = fixture.awayTeam
+                const homeFollowing = homeTeam !== null && followedTeams.some(item => item.id === homeTeam.id)
+                const awayFollowing = awayTeam !== null && followedTeams.some(item => item.id === awayTeam.id)
+                return <li className={`sport-row ${live ? 'is-live' : ''} ${soon ? 'is-soon' : ''}`} key={fixture.id}>
+                  <div className="sport-row-time">
+                    <strong>{formatTime(fixture.scheduledAtUtc)}</strong>
+                    {label && <span className={`sport-status ${state}`}>{live && <i aria-hidden="true" />}{label}</span>}
+                    {soon && <span className="sport-status soon">{soonLabel(diff)}</span>}
+                  </div>
 
-                <div className="sport-row-teams">
-                  <span className="sport-row-team">
-                    <TeamBadge team={fixture.homeTeam} />
-                    <span className="sport-team-name">{fixture.homeTeam.name}</span>
-                    <FollowButton team={fixture.homeTeam} following={homeFollowing} onToggle={() => onToggleFollow(fixture.homeTeam)} />
-                  </span>
-                  <span className="sport-row-versus" aria-hidden="true">v</span>
-                  <span className="sport-row-team away">
-                    <FollowButton team={fixture.awayTeam} following={awayFollowing} onToggle={() => onToggleFollow(fixture.awayTeam)} />
-                    <span className="sport-team-name">{fixture.awayTeam.name}</span>
-                    <TeamBadge team={fixture.awayTeam} />
-                  </span>
-                </div>
+                  {homeTeam && awayTeam
+                    ? <div className="sport-row-teams">
+                      <span className="sport-row-team">
+                        <TeamBadge team={homeTeam} />
+                        <span className="sport-team-name">{homeTeam.name}</span>
+                        <FollowButton team={homeTeam} following={homeFollowing} onToggle={() => onToggleFollow(homeTeam)} />
+                      </span>
+                      <span className="sport-row-versus" aria-hidden="true">v</span>
+                      <span className="sport-row-team away">
+                        <FollowButton team={awayTeam} following={awayFollowing} onToggle={() => onToggleFollow(awayTeam)} />
+                        <span className="sport-team-name">{awayTeam.name}</span>
+                        <TeamBadge team={awayTeam} />
+                      </span>
+                    </div>
+                    : <div className="sport-row-event">
+                      <span className="sport-event-name">{fixture.name ?? fixture.competitionName}</span>
+                      {fixture.venue && <span className="sport-event-venue">{fixture.venue}</span>}
+                    </div>}
 
-                {hasScore && <div className="sport-row-score" aria-label={`${fixture.homeScore} to ${fixture.awayScore}`}>
-                  {fixture.homeScore}<span>–</span>{fixture.awayScore}
-                </div>}
+                  {hasScore && <div className="sport-row-score" aria-label={`${fixture.homeScore} to ${fixture.awayScore}`}>
+                    {fixture.homeScore}<span>–</span>{fixture.awayScore}
+                  </div>}
 
-                <div className={`sport-row-broadcasts ${fixture.broadcasts.length === 0 ? 'is-empty' : ''}`}>
-                  <BroadcastList
-                    broadcasts={fixture.broadcasts}
-                    expanded={expandedFixtures.has(fixture.id)}
-                    favoriteCategories={favoriteCategories}
-                    onToggle={() => toggleFixture(fixture.id)}
-                    onPlay={onPlay}
-                  />
-                </div>
-              </li>
-            })}
-          </ul>
-        </section>)}
+                  <div className={`sport-row-broadcasts ${fixture.broadcasts.length === 0 ? 'is-empty' : ''}`}>
+                    <BroadcastList
+                      broadcasts={fixture.broadcasts}
+                      expanded={expandedFixtures.has(fixture.id)}
+                      favoriteCategories={favoriteCategories}
+                      onToggle={() => toggleFixture(fixture.id)}
+                      onPlay={onPlay}
+                    />
+                  </div>
+                </li>
+              })}
+            </ul>
+          </section>
+        })}
       </div>}
     </section>
   )

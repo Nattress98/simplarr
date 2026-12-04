@@ -72,6 +72,7 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.Property(x => x.LogoUrl).HasMaxLength(500);
             entity.Property(x => x.Region).HasMaxLength(100);
             entity.Property(x => x.Country).HasMaxLength(100);
+            entity.Property(x => x.Sport).HasMaxLength(50).IsRequired().HasDefaultValue("Soccer");
             entity.HasIndex(x => x.ExternalId).IsUnique();
             entity.HasIndex(x => x.Name);
         });
@@ -93,9 +94,11 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ExternalId).HasMaxLength(100).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(300);
+            entity.Property(x => x.Venue).HasMaxLength(200);
             entity.HasOne(x => x.Competition).WithMany().HasForeignKey(x => x.CompetitionId).OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne(x => x.HomeTeam).WithMany().HasForeignKey(x => x.HomeTeamId).OnDelete(DeleteBehavior.Restrict);
-            entity.HasOne(x => x.AwayTeam).WithMany().HasForeignKey(x => x.AwayTeamId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.HomeTeam).WithMany().HasForeignKey(x => x.HomeTeamId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.AwayTeam).WithMany().HasForeignKey(x => x.AwayTeamId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => x.ExternalId).IsUnique();
             entity.HasIndex(x => x.CompetitionId);
             entity.HasIndex(x => x.HomeTeamId);

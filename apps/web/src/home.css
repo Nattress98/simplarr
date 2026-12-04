@@ -322,6 +322,19 @@
 .dash-channel-logo { width: 38px; height: 38px; }
 .dash-team-badge { width: 32px; height: 32px; }
 
+.dash-sport-badge {
+  display: grid;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: #28251f;
+  color: #ffcc65;
+  font-size: .82rem;
+  font-weight: 800;
+}
+
 .dash-channel-logo img,
 .dash-team-badge img {
   width: 100%;

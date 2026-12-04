@@ -78,6 +78,7 @@ public sealed class SportsSyncService(
             competition.Country = item.Country;
             competition.Region = item.Region;
             competition.LogoUrl = item.LogoUrl;
+            competition.Sport = item.Sport;
         }
 
         var teams = await db.Teams.ToDictionaryAsync(item => item.ExternalId, StringComparer.Ordinal, cancellationToken);
@@ -100,10 +101,20 @@ public sealed class SportsSyncService(
         var fixtures = await db.Fixtures.ToDictionaryAsync(item => item.ExternalId, StringComparer.Ordinal, cancellationToken);
         foreach (var item in snapshot.Fixtures)
         {
-            if (!competitions.TryGetValue(item.CompetitionExternalId, out var competition) ||
-                !teams.TryGetValue(item.HomeTeamExternalId, out var home) ||
-                !teams.TryGetValue(item.AwayTeamExternalId, out var away))
+            if (!competitions.TryGetValue(item.CompetitionExternalId, out var competition))
                 continue;
+
+            Team? home = null;
+            if (item.HomeTeamExternalId is not null)
+            {
+                if (!teams.TryGetValue(item.HomeTeamExternalId, out home)) continue;
+            }
+
+            Team? away = null;
+            if (item.AwayTeamExternalId is not null)
+            {
+                if (!teams.TryGetValue(item.AwayTeamExternalId, out away)) continue;
+            }
 
             if (!fixtures.TryGetValue(item.ExternalId, out var fixture))
             {
@@ -113,8 +124,10 @@ public sealed class SportsSyncService(
             }
 
             fixture.CompetitionId = competition.Id;
-            fixture.HomeTeamId = home.Id;
-            fixture.AwayTeamId = away.Id;
+            fixture.HomeTeamId = home?.Id;
+            fixture.AwayTeamId = away?.Id;
+            fixture.Name = item.Name;
+            fixture.Venue = item.Venue;
             fixture.ScheduledAtUtc = item.ScheduledAtUtc;
             fixture.Status = item.Status;
             fixture.HomeScore = item.HomeScore;
@@ -164,7 +177,7 @@ public sealed class SportsSyncService(
         var added = 0;
         foreach (var fixture in fixtures)
         {
-            if (fixture.Competition is null || fixture.HomeTeam is null || fixture.AwayTeam is null) continue;
+            if (fixture.Competition is null) continue;
 
             var matches = matcher.Match(fixture, fixture.Competition, fixture.HomeTeam, fixture.AwayTeam, programmes);
             foreach (var match in matches)

@@ -49,7 +49,9 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     .AddSignInManager();
 builder.Services.AddScoped<AuthTokenService>();
 builder.Services.AddScoped<Signal.Api.Services.Providers.ProviderSyncService>();
-builder.Services.AddSingleton<ISportsDataProvider, FootballDataApi>();
+builder.Services.AddSingleton<FootballDataApi>();
+builder.Services.AddSingleton<TheSportsDbApi>();
+builder.Services.AddSingleton<ISportsDataProvider, CompositeSportsDataProvider>();
 builder.Services.AddSingleton<SportsBroadcastMatcher>();
 builder.Services.AddScoped<IProviderEpgCatalog, ProviderEpgCatalog>();
 builder.Services.AddScoped<SportsSyncService>();

@@ -477,6 +477,13 @@ namespace Signal.Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Sport")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Soccer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ExternalId")
@@ -496,7 +503,7 @@ namespace Signal.Api.Data.Migrations
                     b.Property<int?>("AwayScore")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("AwayTeamId")
+                    b.Property<int?>("AwayTeamId")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("CompetitionId")
@@ -510,8 +517,12 @@ namespace Signal.Api.Data.Migrations
                     b.Property<int?>("HomeScore")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("HomeTeamId")
+                    b.Property<int?>("HomeTeamId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime>("ScheduledAtUtc")
                         .HasColumnType("TEXT");
@@ -522,6 +533,10 @@ namespace Signal.Api.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Venue")
+                        .HasMaxLength(200)
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -669,8 +684,7 @@ namespace Signal.Api.Data.Migrations
                     b.HasOne("Signal.Api.Models.Sports.Team", "AwayTeam")
                         .WithMany()
                         .HasForeignKey("AwayTeamId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Signal.Api.Models.Sports.Competition", "Competition")
                         .WithMany()
@@ -681,8 +695,7 @@ namespace Signal.Api.Data.Migrations
                     b.HasOne("Signal.Api.Models.Sports.Team", "HomeTeam")
                         .WithMany()
                         .HasForeignKey("HomeTeamId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("AwayTeam");
 

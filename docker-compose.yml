@@ -13,6 +13,8 @@ services:
       SIGNAL_ADMIN_EMAIL: ${SIGNAL_ADMIN_EMAIL:-}
       SIGNAL_ADMIN_PASSWORD: ${SIGNAL_ADMIN_PASSWORD:-}
       Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
+      Sports__TheSportsDbEnabled: ${Sports__TheSportsDbEnabled:-true}
+      Sports__TheSportsDbApiKey: ${Sports__TheSportsDbApiKey:-123}
       Sports__SyncIntervalHours: ${Sports__SyncIntervalHours:-6}
       Sports__BackgroundSyncEnabled: ${Sports__BackgroundSyncEnabled:-true}
       Sports__MaxEpgChannels: ${Sports__MaxEpgChannels:-0}
