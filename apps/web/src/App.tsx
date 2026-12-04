@@ -494,6 +494,8 @@ function App() {
 
   const authForm = authScreen === 'setup' || authScreen === 'register'
   const isSetup = authScreen === 'setup'
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
   return (
     <main className="shell">
@@ -502,23 +504,36 @@ function App() {
         <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a className={appPage === 'sports' ? 'active' : ''} href="#sports" onClick={navigateSports}>Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
         <div className="profile" aria-label="Local installation">{installation?.name ?? 'Local'}</div>
       </header>
-      {appPage === 'home' && <><section className="hero" id="home">
-        <div className="hero-copy">
-          <p className="eyebrow"><span className="live-dot" /> YOUR IPTV, IN FOCUS</p>
-          <h1>Find the game.<br /><span>Choose your view.</span></h1>
-          <p className="intro">Bring your channels together and find every broadcast for the fixtures you follow.</p>
-          <button className="primary-button hero-cta" type="button" onClick={() => providers.length > 0 ? openCategory('') : openSetup()}>
-            {providers.length > 0 ? 'Browse live TV' : authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
-          </button>
-        </div>
-        <div className="match-panel" aria-label="Sports discovery preview">
-          <div className="panel-top"><span className="live-label"><i /> LIVE NOW</span><span className="panel-date">TONIGHT · 20:00</span></div>
-          <div className="matchup"><div className="team"><span className="team-badge red">M</span><span>Manchester<br />United</span></div><span className="versus">VS</span><div className="team away"><span className="team-badge blue">C</span><span>Chelsea</span></div></div>
-          <div className="broadcast"><span className="broadcast-icon">▶</span><span><strong>{providers.length > 0 ? 'Your channels are ready' : 'Broadcasts appear here'}</strong><small>{providers.length > 0 ? 'Jump into Live TV or use the dashboard below' : 'Connect a provider to explore channels'}</small></span><span className="broadcast-count">—</span></div>
-        </div>
-        <div className="hero-glow" />
-      </section>
-      {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated') && <HomeDashboard
+      {appPage === 'home' && <>
+        {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated')
+          ? <section className="home-bar" id="home" aria-label="Home">
+            <div className="home-bar-copy">
+              <p className="home-bar-eyebrow"><span className="live-dot" /> YOUR SIGNAL</p>
+              <h1>{greeting}</h1>
+            </div>
+            <div className="home-bar-actions">
+              <button type="button" className="home-bar-primary" onClick={() => openCategory('')}>Live TV</button>
+              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setAppPage('sports'); window.history.replaceState(null, '', '#sports') }}>Sports</button>
+              <button type="button" className="home-bar-ghost" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button>
+            </div>
+          </section>
+          : <section className="hero" id="home">
+            <div className="hero-copy">
+              <p className="eyebrow"><span className="live-dot" /> YOUR IPTV, IN FOCUS</p>
+              <h1>Find the game.<br /><span>Choose your view.</span></h1>
+              <p className="intro">Bring your channels together and find every broadcast for the fixtures you follow.</p>
+              <button className="primary-button hero-cta" type="button" onClick={openSetup}>
+                {authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
+              </button>
+            </div>
+            <div className="match-panel" aria-label="Sports discovery preview">
+              <div className="panel-top"><span className="live-label"><i /> LIVE NOW</span><span className="panel-date">TONIGHT · 20:00</span></div>
+              <div className="matchup"><div className="team"><span className="team-badge red">M</span><span>Manchester<br />United</span></div><span className="versus">VS</span><div className="team away"><span className="team-badge blue">C</span><span>Chelsea</span></div></div>
+              <div className="broadcast"><span className="broadcast-icon">▶</span><span><strong>Broadcasts appear here</strong><small>Connect a provider to explore channels</small></span><span className="broadcast-count">—</span></div>
+            </div>
+            <div className="hero-glow" />
+          </section>}
+        {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated') && <HomeDashboard
         accessToken={accessToken}
         favoriteCategories={favoriteCategories}
         followedTeams={followedTeams}

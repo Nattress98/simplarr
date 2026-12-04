@@ -57,6 +57,9 @@ type HomeDashboardProps = {
   onSync: () => void
 }
 
+const MAX_CATEGORIES = 6
+const CATEGORY_CHANNELS = 3
+
 function formatTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -94,6 +97,7 @@ function HomeDashboard({
   onPlay, onOpenCategory, onOpenTeam, onToggleFollow, onSync,
 }: HomeDashboardProps) {
   const [channels, setChannels] = useState<HomeChannel[]>([])
+  const [categoryChannels, setCategoryChannels] = useState<Record<string, HomeChannel[]>>({})
   const [programmes, setProgrammes] = useState<Record<number, EpgProgram[]>>({})
   const [teamFixtures, setTeamFixtures] = useState<Record<number, HomeFixture | null>>({})
   const [loading, setLoading] = useState(false)
@@ -102,6 +106,8 @@ function HomeDashboard({
 
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
   const teamKey = followedTeams.map(team => team.id).join(',')
+  const categoryKey = favoriteCategories.join('\u0000')
+  const categories = favoriteCategories.slice(0, MAX_CATEGORIES)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
@@ -115,12 +121,31 @@ function HomeDashboard({
       setLoading(true)
       setError('')
       try {
-        const response = await fetch('/api/v1/channels?favorites=true&pageSize=8', { headers, signal: controller.signal })
-        if (!response.ok) throw new Error('Could not load favourite channels.')
-        const data = await response.json() as { items: HomeChannel[] }
+        const favoritesResponse = await fetch('/api/v1/channels?favorites=true&pageSize=8', { headers, signal: controller.signal })
+        if (!favoritesResponse.ok) throw new Error('Could not load favourite channels.')
+        const favorites = (await favoritesResponse.json() as { items: HomeChannel[] }).items
         if (!active) return
-        setChannels(data.items)
-        const entries = await Promise.all(data.items.map(async channel => {
+        setChannels(favorites)
+
+        const categoryEntries = await Promise.all(categories.map(async category => {
+          try {
+            const params = new URLSearchParams({ category, pageSize: String(CATEGORY_CHANNELS) })
+            const response = await fetch(`/api/v1/channels?${params}`, { headers, signal: controller.signal })
+            if (!response.ok) return [category, [] as HomeChannel[]] as const
+            const data = await response.json() as { items: HomeChannel[] }
+            return [category, data.items.slice(0, CATEGORY_CHANNELS)] as const
+          } catch {
+            return [category, [] as HomeChannel[]] as const
+          }
+        }))
+        if (!active) return
+        setCategoryChannels(Object.fromEntries(categoryEntries))
+
+        const unique = new Map<number, HomeChannel>()
+        for (const channel of favorites) unique.set(channel.id, channel)
+        for (const [, list] of categoryEntries) for (const channel of list) unique.set(channel.id, channel)
+
+        const epgEntries = await Promise.all([...unique.values()].slice(0, 24).map(async channel => {
           try {
             const guide = await fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal })
             if (!guide.ok) return [channel.id, [] as EpgProgram[]] as const
@@ -129,7 +154,7 @@ function HomeDashboard({
             return [channel.id, [] as EpgProgram[]] as const
           }
         }))
-        if (active) setProgrammes(Object.fromEntries(entries))
+        if (active) setProgrammes(Object.fromEntries(epgEntries))
       } catch (caught) {
         if (active && !controller.signal.aborted) setError(caught instanceof Error ? caught.message : 'Could not load your dashboard.')
       } finally {
@@ -138,7 +163,7 @@ function HomeDashboard({
     }
     void load()
     return () => { active = false; controller.abort() }
-  }, [headers, reloadVersion])
+  }, [headers, reloadVersion, categoryKey])
 
   useEffect(() => {
     if (followedTeams.length === 0) {
@@ -162,7 +187,48 @@ function HomeDashboard({
   }, [teamKey, headers])
 
   return <section className="home-dash" aria-label="Your favourites">
-    <div className="dash-grid">
+    <section className="dash-categories-section" aria-label="Favourite categories">
+      <header className="dash-section-head">
+        <div>
+          <p className="dash-eyebrow">FAVOURITE CATEGORIES</p>
+          <h2>What's on right now</h2>
+          <p className="dash-section-sub">The first three channels in each category you follow.</p>
+        </div>
+        <button type="button" className="dash-link" onClick={() => onOpenCategory('')}>All channels</button>
+      </header>
+      {categories.length > 0
+        ? <div className="dash-category-grid">
+          {categories.map(category => {
+            const list = categoryChannels[category] ?? []
+            return <article className="dash-category-card" key={category}>
+              <button type="button" className="dash-category-head" onClick={() => onOpenCategory(category)} title={`Open ${category} in Live TV`}>
+                <span>{category}</span><span aria-hidden="true">→</span>
+              </button>
+              {list.length > 0
+                ? <ul className="dash-category-channels">
+                  {list.map(channel => {
+                    const { current } = nowNext(programmes[channel.id] ?? [], now)
+                    return <li className="dash-category-channel" key={channel.id}>
+                      <Logo url={channel.logoUrl} name={channel.name} className="dash-category-logo" />
+                      <div className="dash-category-channel-body">
+                        <strong>{channel.name}</strong>
+                        <span className={current ? 'dash-now' : 'dash-now is-muted'}>{current ? current.title : (loading ? 'Loading guide…' : 'No guide data')}</span>
+                      </div>
+                      <button type="button" className="dash-play" onClick={() => onPlay(channel)} aria-label={`Play ${channel.name}`} title={`Play ${channel.name}`}>▶</button>
+                    </li>
+                  })}
+                </ul>
+                : <p className="dash-empty">{loading ? 'Loading channels…' : 'No channels in this category.'}</p>}
+            </article>
+          })}
+        </div>
+        : <div className="dash-category-empty">
+          <p className="dash-empty">Star a category in the Live TV filter to pin it here and see what's on now.</p>
+          <button type="button" className="dash-secondary" onClick={() => onOpenCategory('')}>Browse channels</button>
+        </div>}
+    </section>
+
+    <div className={followedTeams.length > 0 ? 'dash-grid' : 'dash-grid dash-grid-wide'}>
       <article className="dash-card dash-channels">
         <header className="dash-head">
           <div><p className="dash-eyebrow">FAVOURITE CHANNELS</p><h2>On your list</h2></div>
@@ -190,40 +256,26 @@ function HomeDashboard({
         </ul>}
       </article>
 
-      <article className="dash-card dash-categories">
-        <header className="dash-head">
-          <div><p className="dash-eyebrow">SHORTCUTS</p><h2>Favourite categories</h2></div>
-        </header>
-        {favoriteCategories.length > 0
-          ? <div className="dash-chips">{favoriteCategories.map(category => <button type="button" className="dash-chip" key={category} onClick={() => onOpenCategory(category)}>
-            <span>{category}</span><span aria-hidden="true">→</span>
-          </button>)}</div>
-          : <p className="dash-empty">Star a category in the Live TV filter to pin a shortcut here.</p>}
-        <button type="button" className="dash-secondary" onClick={() => onOpenCategory('')}>Browse all channels</button>
-      </article>
-
-      <article className="dash-card dash-teams">
+      {followedTeams.length > 0 && <article className="dash-card dash-teams">
         <header className="dash-head">
           <div><p className="dash-eyebrow">FOLLOWED TEAMS</p><h2>Next up</h2></div>
         </header>
-        {followedTeams.length > 0
-          ? <ul className="dash-team-list">{followedTeams.map(team => {
-            const fixture = teamFixtures[team.id] ?? null
-            return <li className="dash-team" key={team.id}>
-              <button type="button" className="dash-team-open" onClick={() => onOpenTeam(team)} title={`See ${team.name} fixtures`}>
-                <Logo url={team.logoUrl} name={team.name} className="dash-team-badge" />
-                <span className="dash-team-body">
-                  <strong>{team.name}</strong>
-                  {fixture
-                    ? <><span>{fixture.homeTeam.name} v {fixture.awayTeam.name}</span><span className="dash-next">{fixture.competitionName} · {formatFixtureDate(fixture.scheduledAtUtc)}</span></>
-                    : <span className="is-muted">No upcoming fixture</span>}
-                </span>
-              </button>
-              <button type="button" className="dash-unfollow" aria-label={`Unfollow ${team.name}`} title={`Unfollow ${team.name}`} onClick={() => onToggleFollow(team)}>★</button>
-            </li>
-          })}</ul>
-          : <p className="dash-empty">Follow teams from the Sports schedule to see their next match here.</p>}
-      </article>
+        <ul className="dash-team-list">{followedTeams.map(team => {
+          const fixture = teamFixtures[team.id] ?? null
+          return <li className="dash-team" key={team.id}>
+            <button type="button" className="dash-team-open" onClick={() => onOpenTeam(team)} title={`See ${team.name} fixtures`}>
+              <Logo url={team.logoUrl} name={team.name} className="dash-team-badge" />
+              <span className="dash-team-body">
+                <strong>{team.name}</strong>
+                {fixture
+                  ? <><span>{fixture.homeTeam.name} v {fixture.awayTeam.name}</span><span className="dash-next">{fixture.competitionName} · {formatFixtureDate(fixture.scheduledAtUtc)}</span></>
+                  : <span className="is-muted">No upcoming fixture</span>}
+              </span>
+            </button>
+            <button type="button" className="dash-unfollow" aria-label={`Unfollow ${team.name}`} title={`Unfollow ${team.name}`} onClick={() => onToggleFollow(team)}>★</button>
+          </li>
+        })}</ul>
+      </article>}
     </div>
   </section>
 }
