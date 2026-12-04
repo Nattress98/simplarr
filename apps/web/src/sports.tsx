@@ -24,6 +24,7 @@ export type SportsBroadcast = {
   endUtc: string
   matchConfidence: number
   isProvisional: boolean
+  isFavorite: boolean
 }
 
 type FixtureSummary = {
@@ -140,6 +141,76 @@ function broadcastTitle(broadcast: SportsBroadcast) {
   return `${parts.join(' · ')} — ${confidence}`
 }
 
+const COLLAPSED_BROADCASTS = 3
+
+function prioritizeBroadcasts(broadcasts: SportsBroadcast[], favoriteCategories: Set<string>) {
+  return [...broadcasts].sort((a, b) => {
+    const channel = Number(b.isFavorite) - Number(a.isFavorite)
+    if (channel !== 0) return channel
+    const aCategory = a.category !== null && favoriteCategories.has(a.category) ? 1 : 0
+    const bCategory = b.category !== null && favoriteCategories.has(b.category) ? 1 : 0
+    return bCategory - aCategory
+  })
+}
+
+function distinctBroadcasts(broadcasts: SportsBroadcast[]) {
+  const seen = new Set<string>()
+  const distinct: SportsBroadcast[] = []
+  for (const broadcast of broadcasts) {
+    const key = broadcast.channelName
+      .replace(/[\s\u00b2\u00b3\u00b9\u2070-\u209f\uFFFD]+$/gu, '')
+      .trim()
+      .toLocaleLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    distinct.push(broadcast)
+    if (distinct.length === COLLAPSED_BROADCASTS) break
+  }
+  return distinct
+}
+
+function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onPlay }: {
+  broadcasts: SportsBroadcast[]
+  expanded: boolean
+  favoriteCategories: Set<string>
+  onToggle: () => void
+  onPlay: (broadcast: SportsBroadcast) => void
+}) {
+  if (broadcasts.length === 0) return <p className="sport-row-nobroadcast">No channel matched</p>
+
+  const ordered = prioritizeBroadcasts(broadcasts, favoriteCategories)
+  const visible = expanded ? ordered : distinctBroadcasts(ordered)
+  const hiddenCount = broadcasts.length - visible.length
+
+  return <>
+    <ul className={`sport-channels ${expanded ? 'is-expanded' : ''}`}>
+      {visible.map(broadcast => <li key={broadcast.id}>
+        <button
+          type="button"
+          className={`sport-channel ${broadcast.isProvisional ? 'is-provisional' : ''}`}
+          title={broadcastTitle(broadcast)}
+          onClick={() => onPlay(broadcast)}
+        >
+          <span className="sport-channel-play" aria-hidden="true">▶</span>
+          {broadcast.isFavorite && <span className="sport-channel-star" title="Favourite channel" aria-hidden="true">★</span>}
+          <span className="sport-channel-name">{broadcast.channelName}</span>
+          {broadcast.quality && <span className="sport-channel-tag">{broadcast.quality}</span>}
+        </button>
+      </li>)}
+    </ul>
+    {broadcasts.length > COLLAPSED_BROADCASTS && <button
+      type="button"
+      className="sport-channel-toggle"
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
+      {expanded ? 'Show fewer streams' : `Show all ${broadcasts.length} streams`}
+      {!expanded && <span className="sport-channel-more">+{hiddenCount}</span>}
+      <span className={`sport-channel-chevron ${expanded ? 'is-open' : ''}`} aria-hidden="true">⌄</span>
+    </button>}
+  </>
+}
+
 function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broadcast: SportsBroadcast) => void }) {
   const [page, setPage] = useState<FixturePage>(emptyPage)
   const [day, setDay] = useState(() => utcDateKey())
@@ -156,6 +227,15 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
   const [syncError, setSyncError] = useState('')
+  const [expandedFixtures, setExpandedFixtures] = useState<Set<number>>(() => new Set())
+  const favoriteCategories = useMemo(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('signal.favoriteCategories') ?? '[]') as unknown
+      return new Set(Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : [])
+    } catch {
+      return new Set<string>()
+    }
+  }, [page.items])
 
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
 
@@ -220,6 +300,17 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
     setLanguage('')
     setQuality('')
   }
+
+  const toggleFixture = (fixtureId: number) => {
+    setExpandedFixtures(current => {
+      const next = new Set(current)
+      if (next.has(fixtureId)) next.delete(fixtureId)
+      else next.add(fixtureId)
+      return next
+    })
+  }
+
+  useEffect(() => { setExpandedFixtures(new Set()) }, [day])
 
   const groups = useMemo(() => {
     const byCompetition = new Map<string, FixtureSummary[]>()
@@ -347,20 +438,14 @@ function SportPage({ accessToken, onPlay }: { accessToken: string; onPlay: (broa
                   {fixture.homeScore}<span>–</span>{fixture.awayScore}
                 </div>}
 
-                <div className="sport-row-broadcasts">
-                  {fixture.broadcasts.length === 0
-                    ? <span className="sport-row-nobroadcast">No channel matched</span>
-                    : fixture.broadcasts.map(broadcast => <button
-                      type="button"
-                      key={broadcast.id}
-                      className={`sport-channel ${broadcast.isProvisional ? 'is-provisional' : ''}`}
-                      title={broadcastTitle(broadcast)}
-                      onClick={() => onPlay(broadcast)}
-                    >
-                      <span className="sport-channel-play" aria-hidden="true">▶</span>
-                      <span className="sport-channel-name">{broadcast.channelName}</span>
-                      {broadcast.quality && <span className="sport-channel-tag">{broadcast.quality}</span>}
-                    </button>)}
+                <div className={`sport-row-broadcasts ${fixture.broadcasts.length === 0 ? 'is-empty' : ''}`}>
+                  <BroadcastList
+                    broadcasts={fixture.broadcasts}
+                    expanded={expandedFixtures.has(fixture.id)}
+                    favoriteCategories={favoriteCategories}
+                    onToggle={() => toggleFixture(fixture.id)}
+                    onPlay={onPlay}
+                  />
                 </div>
               </li>
             })}

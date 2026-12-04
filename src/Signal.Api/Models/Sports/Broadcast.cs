@@ -35,4 +35,5 @@ public sealed record BroadcastSummary(
     DateTime StartUtc,
     DateTime EndUtc,
     int MatchConfidence,
-    bool IsProvisional);
+    bool IsProvisional,
+    bool IsFavorite);

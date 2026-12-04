@@ -29,7 +29,7 @@
 ### Broadcast coverage
 - Xtream providers are read from the single `xmltv.php` guide, which covers all channels and avoids the short-EPG endpoint's HTTP 429 rate limit.
 - When the guide is unavailable, the short-EPG fallback deduplicates by EPG channel id, retries HTTP 429 with exponential backoff, and uses `Sports:EpgRequestConcurrency` parallel requests (default 8). `Sports:MaxEpgChannels` caps that fallback only.
-- Every matching channel is stored and returned; the schedule lists all of them, best confidence and quality first.
+- Every matching channel is stored and returned; the schedule lists all of them, with favourite channels first, then favourite categories, then best confidence and quality.
 - The short-EPG fallback only exposes a short forward window, so distant fixtures legitimately have no programmes there; the XMLTV guide does not have that limitation.
 
 ### API
@@ -42,7 +42,9 @@
 
 ### Frontend
 - `apps/web/src/sports.tsx` is a day-by-day schedule: prev/next day steps, a Today shortcut, a date picker, and per-day sync.
-- Fixtures are grouped by competition with kickoff time, team badges, score/status and inline channel buttons for every matched stream.
+- Fixtures are grouped by competition with kickoff time, team badges, score/status and a full-width stream section below the match row.
+- The stream section previews three distinct channels with full names and expands in place to show every matched stream; expanded items use a responsive grid and favourite channels carry a star.
+- Favourite channels (stored on the channel) sort first, then channels in a favourite category (`signal.favoriteCategories` in `localStorage`), then the API's confidence/quality order.
 - Filters: competition, team search, status, language, quality.
 - Broadcast buttons open the existing player through `App.tsx`; provisional matches use a dashed chip.
 

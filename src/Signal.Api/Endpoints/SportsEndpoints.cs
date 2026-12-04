@@ -139,7 +139,8 @@ public static class SportsEndpoints
             if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Channel!.Quality == quality);
 
             var broadcasts = (await query.ToListAsync(cancellationToken))
-                .OrderByDescending(item => item.MatchConfidence)
+                .OrderByDescending(item => item.Channel!.IsFavorite)
+                .ThenByDescending(item => item.MatchConfidence)
                 .ThenByDescending(item => QualityRank(item.Channel!.Quality))
                 .ThenBy(item => item.Channel!.Name)
                 .ToArray();
@@ -263,7 +264,8 @@ public static class SportsEndpoints
         fixture.AwayScore,
         fixture.Broadcasts
             .Where(broadcast => broadcast.Channel is not null)
-            .OrderByDescending(broadcast => broadcast.MatchConfidence)
+            .OrderByDescending(broadcast => broadcast.Channel!.IsFavorite)
+            .ThenByDescending(broadcast => broadcast.MatchConfidence)
             .ThenByDescending(broadcast => QualityRank(broadcast.Channel!.Quality))
             .ThenBy(broadcast => broadcast.Channel!.Name)
             .Select(broadcast => ToBroadcast(broadcast, autoMatchThreshold))
@@ -295,7 +297,8 @@ public static class SportsEndpoints
         broadcast.StartUtc,
         broadcast.EndUtc,
         broadcast.MatchConfidence,
-        broadcast.MatchConfidence < autoMatchThreshold);
+        broadcast.MatchConfidence < autoMatchThreshold,
+        broadcast.Channel?.IsFavorite ?? false);
 
     public sealed record SportsSyncRequest(DateTime? FromUtc, DateTime? ToUtc, DateTime? Date);
     public sealed record SportsSearchResult(

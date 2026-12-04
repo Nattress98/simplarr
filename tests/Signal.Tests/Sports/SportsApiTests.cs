@@ -155,6 +155,37 @@ public sealed class SportsApiTests
     }
 
     [Fact]
+    public async Task PrioritisesFavouriteChannelsInBroadcastLists()
+    {
+        await using var factory = new SportsApiFactory();
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await SeedChannelAsync(factory, name: "Sky Sports Premier League", quality: "FHD", externalId: "sports-2");
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
+            var channel = await db.Channels.SingleAsync(item => item.ExternalId == "sports-1");
+            channel.IsFavorite = true;
+            await db.SaveChangesAsync();
+        }
+
+        await client.PostAsync("/api/v1/sports/sync", null);
+
+        var page = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        var fixture = page.GetProperty("items")[0];
+        var broadcasts = fixture.GetProperty("broadcasts").EnumerateArray().ToArray();
+        Assert.Equal(2, broadcasts.Length);
+        Assert.Equal("Sky Sports Main Event", broadcasts[0].GetProperty("channelName").GetString());
+        Assert.True(broadcasts[0].GetProperty("isFavorite").GetBoolean());
+        Assert.False(broadcasts[1].GetProperty("isFavorite").GetBoolean());
+
+        var fixtureId = fixture.GetProperty("id").GetInt32();
+        var all = await client.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts");
+        Assert.Equal("Sky Sports Main Event", all[0].GetProperty("channelName").GetString());
+    }
+
+    [Fact]
     public async Task SyncReportsWhenNoProviderIsConfigured()
     {
         await using var factory = new SportsApiFactory(configured: false);
