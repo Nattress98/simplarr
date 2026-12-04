@@ -17,13 +17,17 @@ public static partial class XmlTvParser
         DateTimeOffset? now = null,
         CancellationToken cancellationToken = default,
         DateTimeOffset? fromUtc = null,
-        DateTimeOffset? untilUtc = null)
+        DateTimeOffset? untilUtc = null,
+        IReadOnlySet<string>? channelIds = null)
     {
         ArgumentNullException.ThrowIfNull(xml);
         var current = now ?? DateTimeOffset.UtcNow;
         var windowStart = (fromUtc ?? current.AddHours(-2)).UtcDateTime;
         var windowEnd = (untilUtc ?? current.AddHours(24)).UtcDateTime;
-        var settings = new XmlReaderSettings { Async = true, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreWhitespace = true };
+        // XMLTV files commonly declare an external DTD. Ignore it instead of
+        // resolving it: the document is parsed as plain XML and no external
+        // entity can be fetched.
+        var settings = new XmlReaderSettings { Async = true, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, IgnoreComments = true, IgnoreWhitespace = true };
         using var reader = XmlReader.Create(xml, settings);
         var programs = new List<EpgProgram>();
         while (await reader.ReadAsync())
@@ -33,9 +37,17 @@ public static partial class XmlTvParser
             var id = reader.GetAttribute("channel");
             var start = ParseTime(reader.GetAttribute("start"));
             var stop = ParseTime(reader.GetAttribute("stop"));
-            if (id is null || (channelId is not null && !StringComparer.Ordinal.Equals(id, channelId)) || start is null || stop is null || stop.Value.UtcDateTime <= windowStart || start.Value.UtcDateTime >= windowEnd)
+            if (id is null
+                || (channelId is not null && !StringComparer.Ordinal.Equals(id, channelId))
+                || (channelIds is not null && !channelIds.Contains(id))
+                || start is null
+                || stop is null
+                || stop.Value.UtcDateTime <= windowStart
+                || start.Value.UtcDateTime >= windowEnd)
             {
-                reader.Skip();
+                // Do not call Skip() here: it positions the reader on the next
+                // sibling, and the loop's ReadAsync would then step past that
+                // sibling's start element and lose a programme.
                 continue;
             }
 

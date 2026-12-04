@@ -27,13 +27,14 @@ public sealed class SportsOptions
     public int ProvisionalMatchThreshold { get; set; } = 75;
 
     /// <summary>
-    /// Maximum number of provider channels to query for EPG data during a sync.
-    /// Zero (the default) queries every sports-like channel. Set a positive value
-    /// to cap requests for slow or rate-limited providers.
+    /// Maximum number of guide lookups to run when a provider has no XMLTV guide
+    /// and the sync falls back to per-channel short EPG. Zero (the default) queries
+    /// every sports-like channel. Set a positive value to cap requests for slow or
+    /// rate-limited providers.
     /// </summary>
     public int MaxEpgChannels { get; set; }
 
-    /// <summary>How many EPG requests may run in parallel per provider.</summary>
+    /// <summary>How many short-EPG requests may run in parallel per provider.</summary>
     public int EpgRequestConcurrency { get; set; } = 8;
 
     /// <summary>Whether the background fixture synchroniser should run.</summary>

@@ -27,6 +27,11 @@ builder.Services.AddHttpClient("providers", client => client.Timeout = TimeSpan.
 builder.Services.AddHttpClient("sports", client => client.Timeout = TimeSpan.FromSeconds(30))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate })
     .RemoveAllLoggers();
+// XMLTV guides can be hundreds of megabytes, so they need a much longer
+// timeout than the small provider API calls.
+builder.Services.AddHttpClient("epg", client => client.Timeout = TimeSpan.FromMinutes(5))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli })
+    .RemoveAllLoggers();
 builder.Services.Configure<SportsOptions>(builder.Configuration.GetSection(SportsOptions.SectionName));
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {

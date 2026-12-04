@@ -14,7 +14,8 @@
 - No key means no fixtures are imported and `/sports/sync` returns `providerConfigured: false`.
 
 ### EPG matching
-- `ProviderEpgCatalog` reads sports-like channels, then loads M3U XMLTV or Xtream short EPG.
+- `ProviderEpgCatalog` reads sports-like channels, loads the provider XMLTV guide (M3U or Xtream `xmltv.php`), and falls back to Xtream short EPG only when the guide is unavailable or empty.
+- XMLTV parsing ignores the external `DOCTYPE`, filters to the sync window and the channels' EPG ids, and maps one programme to every channel sharing that EPG id.
 - `SportsBroadcastMatcher` scores home (30), away (30), timing (20), competition (10), context (10).
 - Broadcasts at or above `ProvisionalMatchThreshold` (75) are stored; `IsProvisional` is true below `AutoMatchThreshold` (90).
 - Team name normalisation handles accents, `FC`/`AFC`/club suffixes and `Utd` → `United`.
@@ -26,9 +27,10 @@
 - `POST /api/v1/sports/sync` triggers a manual sync; `{ "date": "YYYY-MM-DD" }` fetches just that UTC day, `{ fromUtc, toUtc }` fetches a range, and an empty body uses the configured window.
 
 ### Broadcast coverage
-- Xtream EPG lookups cover every sports-like channel on the provider by default, with `Sports:EpgRequestConcurrency` parallel requests (default 8). Set `Sports:MaxEpgChannels` to a positive value to cap requests on slow providers.
+- Xtream providers are read from the single `xmltv.php` guide, which covers all channels and avoids the short-EPG endpoint's HTTP 429 rate limit.
+- When the guide is unavailable, the short-EPG fallback deduplicates by EPG channel id, retries HTTP 429 with exponential backoff, and uses `Sports:EpgRequestConcurrency` parallel requests (default 8). `Sports:MaxEpgChannels` caps that fallback only.
 - Every matching channel is stored and returned; the schedule lists all of them, best confidence and quality first.
-- The Xtream short-EPG endpoint only exposes a short forward window, so distant fixtures legitimately have no programmes yet.
+- The short-EPG fallback only exposes a short forward window, so distant fixtures legitimately have no programmes there; the XMLTV guide does not have that limitation.
 
 ### API
 - `GET /api/v1/sports/competitions[/{id}]`
@@ -67,6 +69,13 @@ Run against football-data.org plus a real Xtream provider on a scratch database;
 Notes from the run:
 - Xtream EPG comes from the short-EPG endpoint, so broadcasts are only discovered roughly 24 hours ahead; fixtures further out legitimately have no broadcasts.
 - The Xtream leg is validated; an M3U + XMLTV provider has not been validated live yet.
+
+## Live validation (2026-12-04)
+
+- Root cause of missing streams: the Xtream short-EPG endpoint returned HTTP 429 after roughly 70 requests. A sync queried 3,422 sports-like channels and only 69 returned listings; the UK Main Event channels were throttled while the VIP channel, early in the list, succeeded.
+- Fix: use the provider's XMLTV guide in one request. The live guide is ~252 MB uncompressed and downloads in ~22s; the app's compressed request completed in ~8s. Parsing filters to the sports channels' EPG ids.
+- Result: 1,264 broadcasts for the 8-day background window and 149 for today. Sheffield United v West Ham now lists 34 streams, including `VIP ★ SKY SPORTS MAIN EVENT 8K UHD`, `UK ★ SKY SPORTS MAIN EVENT FHD` and `UK ★ SKY SPORTS MAIN EVENT SD`.
+- The XMLTV parser now accepts a `DOCTYPE` and no longer skips the programme immediately after a filtered-out one.
 
 ## Remaining ideas
 - Team favourites and followed-competition preferences.
