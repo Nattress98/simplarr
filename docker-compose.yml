@@ -15,6 +15,8 @@ services:
       Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
       Sports__SyncIntervalHours: ${Sports__SyncIntervalHours:-6}
       Sports__BackgroundSyncEnabled: ${Sports__BackgroundSyncEnabled:-true}
+      Sports__MaxEpgChannels: ${Sports__MaxEpgChannels:-0}
+      Sports__EpgRequestConcurrency: ${Sports__EpgRequestConcurrency:-8}
     volumes:
       - signal-data:/data
     restart: unless-stopped

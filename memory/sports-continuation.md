@@ -22,6 +22,7 @@
 ### Sync
 - `SportsSyncService` upserts competitions/teams/fixtures and replaces broadcasts for the window.
 - `SportsSyncBackgroundService` runs every `SyncIntervalHours`, creating a DI scope per run.
+- Sync runs are serialised, so the background service and the manual endpoint cannot replace each other's broadcasts.
 - `POST /api/v1/sports/sync` triggers a manual sync; `{ "date": "YYYY-MM-DD" }` fetches just that UTC day, `{ fromUtc, toUtc }` fetches a range, and an empty body uses the configured window.
 
 ### Broadcast coverage

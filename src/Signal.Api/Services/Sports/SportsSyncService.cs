@@ -28,6 +28,10 @@ public sealed class SportsSyncService(
     IOptions<SportsOptions> options,
     ILogger<SportsSyncService> logger)
 {
+    // The background service and the manual endpoint share the same database, so
+    // overlapping runs could replace each other's broadcasts. Serialise them.
+    private static readonly SemaphoreSlim SyncGate = new(1, 1);
+
     public async Task<SportsSyncResult> SyncAsync(CancellationToken cancellationToken = default)
     {
         var settings = options.Value;
@@ -37,6 +41,19 @@ public sealed class SportsSyncService(
     }
 
     public async Task<SportsSyncResult> SyncAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
+    {
+        await SyncGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await SyncCoreAsync(fromUtc, toUtc, cancellationToken);
+        }
+        finally
+        {
+            SyncGate.Release();
+        }
+    }
+
+    private async Task<SportsSyncResult> SyncCoreAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
         if (!provider.IsConfigured)
