@@ -209,7 +209,13 @@ public static class SportsEndpoints
         var query = FixtureQuery(db);
         if (competitionId.HasValue) query = query.Where(item => item.CompetitionId == competitionId.Value);
         if (teamId.HasValue) query = query.Where(item => item.HomeTeamId == teamId.Value || item.AwayTeamId == teamId.Value);
-        if (!string.IsNullOrWhiteSpace(sport)) query = query.Where(item => item.Competition!.Sport == sport);
+        if (!string.IsNullOrWhiteSpace(sport))
+        {
+            // Accept a single sport or a comma-separated multiselect list (e.g. "Golf,Motorsport").
+            var sports = sport.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (sports.Length == 1) query = query.Where(item => item.Competition!.Sport == sports[0]);
+            else if (sports.Length > 1) query = query.Where(item => sports.Contains(item.Competition!.Sport));
+        }
         if (!string.IsNullOrWhiteSpace(team))
         {
             var pattern = $"%{team.Trim()}%";

@@ -225,6 +225,17 @@ public sealed class SportsApiTests
         Assert.Equal(1, soccer.GetProperty("totalCount").GetInt32());
         Assert.Equal("Premier League", soccer.GetProperty("items")[0].GetProperty("competitionName").GetString());
 
+        // The multiselect dropdown sends a comma-separated list; both sports must match.
+        var multiselect = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?sport=Golf,Soccer");
+        Assert.Equal(2, multiselect.GetProperty("totalCount").GetInt32());
+        var multiselectSports = multiselect.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("sport").GetString()).ToArray();
+        Assert.Contains("Golf", multiselectSports);
+        Assert.Contains("Soccer", multiselectSports);
+
+        var singleFromList = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?sport=Golf");
+        Assert.Equal(1, singleFromList.GetProperty("totalCount").GetInt32());
+
         var golfCompetition = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/competitions?sport=Golf");
         Assert.Equal(1, golfCompetition.GetProperty("totalCount").GetInt32());
         Assert.Equal("European Tour", golfCompetition.GetProperty("items")[0].GetProperty("name").GetString());
