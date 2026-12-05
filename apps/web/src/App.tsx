@@ -6,6 +6,7 @@ import './live.css'
 import './sports.css'
 import SportPage, { type SportsBroadcast, type TeamSummary } from './sports'
 import HomeDashboard from './home'
+import { HLS_PLAYER_CONFIG, MPEGTS_PLAYER_CONFIG, unsupportedAudioMessage } from './playerSupport'
 
 type Installation = {
   name: string
@@ -767,6 +768,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   const playerRef = useRef<HTMLElement>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [warning, setWarning] = useState('')
   const [theatre, setTheatre] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -833,10 +835,10 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         if (!video) return
 
         if (source.isHls) {
-          const { default: Hls } = await import('hls.js/light')
+          const { default: Hls } = await import('hls.js')
           if (!active) return
           if (Hls.isSupported()) {
-            const player = new Hls({ liveSyncDurationCount: 3 })
+            const player = new Hls(HLS_PLAYER_CONFIG)
             hls = player
             player.on(Hls.Events.ERROR, (_event, data) => {
               if (data.fatal && active) {
@@ -849,6 +851,12 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
               }
             })
             player.on(Hls.Events.MANIFEST_PARSED, () => {
+              const audioTracks = [
+                ...player.levels.map(level => level.audioCodec),
+                ...player.audioTracks.map(track => track.audioCodec),
+              ]
+              const audioWarning = audioTracks.map(codec => unsupportedAudioMessage(codec)).find(Boolean)
+              if (audioWarning) setWarning(audioWarning)
               void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
             })
             player.loadSource(source.url)
@@ -863,10 +871,21 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
           const { default: mpegts } = await import('mpegts.js')
           if (!active) return
           if (!mpegts.isSupported()) throw new Error('This browser cannot play MPEG-TS streams.')
-          const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, { enableWorker: true, liveBufferLatencyChasing: true })
+          const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, MPEGTS_PLAYER_CONFIG)
           transportStream = player
-          player.on(mpegts.Events.ERROR, (type: string) => {
-            if (active) setError(current => current || (type === mpegts.ErrorTypes.NETWORK_ERROR
+          player.on(mpegts.Events.MEDIA_INFO, (info: { audioCodec?: string }) => {
+            if (!active) return
+            const audioWarning = unsupportedAudioMessage(info.audioCodec)
+            if (audioWarning) setWarning(audioWarning)
+          })
+          player.on(mpegts.Events.ERROR, (type: string, details: string, info?: { msg?: string }) => {
+            if (!active) return
+            if (type === mpegts.ErrorTypes.MEDIA_ERROR && details === mpegts.ErrorDetails.MEDIA_MSE_ERROR &&
+              /addSourceBuffer|can'?t play type|not supported/i.test(info?.msg ?? '')) {
+              setWarning(current => current || 'Video is playing without sound because this browser cannot decode the channel\'s audio track. Try another quality of this channel or a device that supports its audio format.')
+              return
+            }
+            setError(current => current || (type === mpegts.ErrorTypes.NETWORK_ERROR
               ? 'The provider rejected the stream or blocked browser access.'
               : 'The browser could not decode this provider stream.'))
           })
@@ -929,6 +948,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
       </div>
       <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>
       {error && <p className="player-error" role="alert">{error}</p>}
+      {warning && <p className="player-warning" role="status">{warning}</p>}
       <ProgrammeList channel={channel} accessToken={accessToken} />
     </section>
 }

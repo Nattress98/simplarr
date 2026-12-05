@@ -155,6 +155,12 @@ if ($env:SIGNAL_M3U_URL) { Resolve-DnsName (([uri]$env:SIGNAL_M3U_URL).DnsSafeHo
 
 If resolution fails, verify the provider's current server/playlist host and that your machine's DNS or VPN can resolve it. If it resolves, retry the tests; an HTTP response error then points to the URL, credentials, or provider endpoint instead.
 
+## Playback troubleshooting
+
+Signal plays provider streams directly in the browser and never proxies or transcodes them, so playback depends on the browser's own codec support. UHD feeds commonly use HEVC video with Dolby Digital Plus (E-AC-3) or Dolby Digital (AC-3) audio; if the browser cannot decode the audio track, the video still plays and the player shows a warning. Choose another quality of the channel (for example the HD/FHD variant with AAC audio) or use a browser/device that supports Dolby audio.
+
+Live HLS and MPEG-TS playback keep a few seconds of extra buffer to absorb provider jitter. Persistent stuttering usually indicates provider network problems rather than a player setting.
+
 ## Scope
 
 Provider sync, channel persistence, playback, and sports fixture/broadcast discovery are implemented. Signal never proxies or relays video; it only resolves a provider stream URL for direct client playback.
