@@ -29,6 +29,8 @@ public sealed class Fixture
 /// <summary>Normalised fixture status values used by the API and UI.</summary>
 public static class FixtureStatus
 {
+    public const int SoccerMatchDurationMinutes = 150;
+
     public const string Scheduled = "Scheduled";
     public const string Live = "Live";
     public const string HalfTime = "Half-time";
@@ -39,6 +41,18 @@ public static class FixtureStatus
 
     public static bool IsLive(string status) =>
         status is Live or HalfTime;
+
+    public static string AtTime(string status, string? sport, DateTime scheduledAtUtc, DateTime nowUtc)
+    {
+        if (!string.Equals(sport, "Soccer", StringComparison.OrdinalIgnoreCase) ||
+            status is not (Scheduled or Live or HalfTime))
+            return status;
+
+        var elapsed = nowUtc - scheduledAtUtc;
+        if (elapsed < TimeSpan.Zero) return status;
+        if (elapsed >= TimeSpan.FromMinutes(SoccerMatchDurationMinutes)) return Finished;
+        return status == Scheduled ? Live : status;
+    }
 
     public static string FromProvider(string? status) => status?.ToUpperInvariant() switch
     {

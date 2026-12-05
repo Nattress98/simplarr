@@ -75,6 +75,7 @@ type SyncResult = {
 
 const emptyPage: FixturePage = { items: [], totalCount: 0, page: 1, pageSize: 100, competitions: [], languages: [], qualities: [], sports: [] }
 const SOON_WINDOW_MS = 15 * 60 * 1000
+const SOCCER_MATCH_DURATION_MS = 150 * 60 * 1000
 
 function utcDateKey(date = new Date()) {
   return date.toISOString().slice(0, 10)
@@ -151,8 +152,18 @@ function compareCompetitions(a: string, b: string) {
   return competitionRank(a) - competitionRank(b) || a.localeCompare(b)
 }
 
-function kickoffState(fixture: FixtureSummary, now: number) {
+function effectiveFixtureStatus(fixture: FixtureSummary, now: number) {
   const status = fixture.status.toLocaleLowerCase()
+  if (fixture.sport.toLocaleLowerCase() !== 'soccer' ||
+      !['scheduled', 'live', 'half-time'].includes(status)) return status
+
+  const elapsed = now - new Date(fixture.scheduledAtUtc).getTime()
+  if (elapsed < 0) return status
+  if (elapsed >= SOCCER_MATCH_DURATION_MS) return 'finished'
+  return status === 'scheduled' ? 'live' : status
+}
+
+function kickoffState(fixture: FixtureSummary, status: string, now: number) {
   const live = status === 'live' || status === 'half-time'
   const inactive = status === 'finished' || status === 'postponed' || status === 'cancelled' || status === 'suspended'
   const diff = new Date(fixture.scheduledAtUtc).getTime() - now
@@ -661,10 +672,11 @@ function SportPage({
             </h2>
             <ul className="sport-rows">
               {group.fixtures.map(fixture => {
-                const state = statusClass(fixture.status)
-                const { live, soon, diff } = kickoffState(fixture, now)
+                const currentStatus = effectiveFixtureStatus(fixture, now)
+                const state = statusClass(currentStatus)
+                const { live, soon, diff } = kickoffState(fixture, currentStatus, now)
                 const hasScore = fixture.homeScore !== null && fixture.awayScore !== null
-                const label = statusLabel(fixture.status)
+                const label = statusLabel(currentStatus)
                 const homeTeam = fixture.homeTeam
                 const awayTeam = fixture.awayTeam
                 const homeFollowing = homeTeam !== null && followedTeams.some(item => item.id === homeTeam.id)
