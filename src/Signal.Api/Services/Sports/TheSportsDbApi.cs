@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Signal.Api.Models.Sports;
@@ -24,6 +25,12 @@ public sealed class TheSportsDbApi(
     {
         ["4482"] = ("England", "Europe"),      // FA Cup
         ["4481"] = ("Europe", "Europe"),       // UEFA Europa League
+        ["5071"] = ("Europe", "Europe"),       // UEFA Conference League
+        ["4570"] = ("England", "Europe"),      // EFL Cup
+        ["4483"] = ("Spain", "Europe"),        // Copa del Rey
+        ["4506"] = ("Italy", "Europe"),        // Coppa Italia
+        ["4485"] = ("Germany", "Europe"),      // DFB-Pokal
+        ["4484"] = ("France", "Europe"),       // Coupe de France
         ["4370"] = ("International", "International"), // Formula 1
         ["4426"] = ("International", "International")  // European Tour golf
     };
@@ -45,10 +52,13 @@ public sealed class TheSportsDbApi(
         var requests = new List<(DateTime Date, string? Sport, string? League)>();
         for (var date = fromUtc.Date; date < toUtc.Date; date = date.AddDays(1))
         {
-            foreach (var sport in _options.TheSportsDbSports.Where(value => !string.IsNullOrWhiteSpace(value)))
-                requests.Add((date, sport, null));
+            // Leagues come first so the extra soccer competitions (Europa League,
+            // cups, and so on) show up promptly even when the rate limiter makes
+            // the full window take several minutes.
             foreach (var league in _options.TheSportsDbLeagues.Where(value => !string.IsNullOrWhiteSpace(value)))
                 requests.Add((date, null, league));
+            foreach (var sport in _options.TheSportsDbSports.Where(value => !string.IsNullOrWhiteSpace(value)))
+                requests.Add((date, sport, null));
         }
 
         // Serialise all TheSportsDB requests to respect the free API rate limit.
@@ -106,55 +116,92 @@ public sealed class TheSportsDbApi(
         await RateLimitGate.WaitAsync(cancellationToken);
         try
         {
-            await WaitForRateLimitAsync(cancellationToken);
-            var baseUrl = _options.TheSportsDbBaseUrl.TrimEnd('/');
-            var key = Uri.EscapeDataString(_options.TheSportsDbApiKey);
-            var url = $"{baseUrl}/api/v1/json/{key}/eventsday.php?d={date:yyyy-MM-dd}";
-            if (!string.IsNullOrWhiteSpace(sport)) url += $"&s={Uri.EscapeDataString(sport)}";
-            else if (!string.IsNullOrWhiteSpace(league)) url += $"&l={Uri.EscapeDataString(league)}";
-
-            var client = httpClientFactory.CreateClient("sports");
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.TryAddWithoutValidation("Accept", "application/json");
-
-            HttpResponseMessage response;
-            try
+            const int maxAttempts = 3;
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                response = await client.SendAsync(request, cancellationToken);
-            }
-            catch (HttpRequestException exception)
-            {
-                throw new SportsProviderException("TheSportsDB could not be reached.", exception);
-            }
+                await WaitForRateLimitAsync(cancellationToken);
+                var baseUrl = _options.TheSportsDbBaseUrl.TrimEnd('/');
+                var key = Uri.EscapeDataString(_options.TheSportsDbApiKey);
+                var url = $"{baseUrl}/api/v1/json/{key}/eventsday.php?d={date:yyyy-MM-dd}";
+                if (!string.IsNullOrWhiteSpace(sport)) url += $"&s={Uri.EscapeDataString(sport)}";
+                else if (!string.IsNullOrWhiteSpace(league)) url += $"&l={Uri.EscapeDataString(league)}";
 
-            using (response)
-            {
-                if (!response.IsSuccessStatusCode)
-                {
-                    // The supplement is optional, so one bad day must not discard
-                    // the rest of the snapshot. Free keys are also rate limited.
-                    logger.LogWarning(
-                        "TheSportsDB returned {Status} for {Url}; skipping that day.",
-                        (int)response.StatusCode, url);
-                    return JsonDocument.Parse("""{"events":null}""");
-                }
+                var client = httpClientFactory.CreateClient("sports");
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.TryAddWithoutValidation("Accept", "application/json");
 
+                HttpResponseMessage response;
                 try
                 {
-                    return await JsonDocument.ParseAsync(
-                        await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+                    response = await client.SendAsync(request, cancellationToken);
                 }
-                catch (JsonException exception)
+                catch (HttpRequestException exception)
                 {
-                    logger.LogWarning(exception, "TheSportsDB returned an invalid payload for {Url}; skipping that day.", url);
-                    return JsonDocument.Parse("""{"events":null}""");
+                    throw new SportsProviderException("TheSportsDB could not be reached.", exception);
+                }
+
+                using (response)
+                {
+                    // The free API key is shared, so it is regularly saturated by
+                    // other callers. Retry those transient failures instead of
+                    // silently dropping a whole day of fixtures.
+                    if (IsTransient(response.StatusCode) && attempt < maxAttempts)
+                    {
+                        var delay = RetryDelay(response, attempt);
+                        logger.LogWarning(
+                            "TheSportsDB returned {Status} for {Url}; retrying in {Delay}s (attempt {Attempt}/{Max}).",
+                            (int)response.StatusCode, url, (int)delay.TotalSeconds, attempt, maxAttempts);
+                        await Task.Delay(delay, cancellationToken);
+                        continue;
+                    }
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        // The supplement is optional, so one bad day must not discard
+                        // the rest of the snapshot. Free keys are also rate limited.
+                        logger.LogWarning(
+                            "TheSportsDB returned {Status} for {Url}; skipping that day.",
+                            (int)response.StatusCode, url);
+                        return JsonDocument.Parse("""{"events":null}""");
+                    }
+
+                    try
+                    {
+                        return await JsonDocument.ParseAsync(
+                            await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+                    }
+                    catch (JsonException exception)
+                    {
+                        logger.LogWarning(exception, "TheSportsDB returned an invalid payload for {Url}; skipping that day.", url);
+                        return JsonDocument.Parse("""{"events":null}""");
+                    }
                 }
             }
+
+            return JsonDocument.Parse("""{"events":null}""");
         }
         finally
         {
             RateLimitGate.Release();
         }
+    }
+
+    private static bool IsTransient(HttpStatusCode status) =>
+        status == HttpStatusCode.TooManyRequests || (int)status >= 500;
+
+    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
+    {
+        if (response.Headers.RetryAfter?.Delta is { } delta)
+            return delta < TimeSpan.Zero ? TimeSpan.Zero : delta;
+        if (response.Headers.RetryAfter?.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
+        }
+
+        // The public key is rate limited per minute, so wait long enough for the
+        // window to move before trying again.
+        return TimeSpan.FromSeconds(Math.Min(60, 15 * attempt));
     }
 
     private static void Parse(

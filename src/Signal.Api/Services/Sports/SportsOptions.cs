@@ -31,14 +31,35 @@ public sealed class SportsOptions
         "Rugby", "Tennis", "Cricket", "Boxing", "Darts", "Cycling"
     ];
 
-    /// <summary>Extra soccer league ids to import from TheSportsDB (FA Cup, Europa League).</summary>
-    public string[] TheSportsDbLeagues { get; set; } = ["4482", "4481"];
+    /// <summary>
+    /// Extra soccer league ids to import from TheSportsDB. These cover European
+    /// competitions and major cups that the primary football provider's free tier
+    /// does not include.
+    /// </summary>
+    public string[] TheSportsDbLeagues { get; set; } =
+    [
+        "4482", // FA Cup
+        "4481", // UEFA Europa League
+        "5071", // UEFA Conference League
+        "4570", // EFL Cup
+        "4483", // Copa del Rey
+        "4506", // Coppa Italia
+        "4485", // DFB-Pokal
+        "4484", // Coupe de France
+        "4330", // Scottish Premiership
+        "4338", // Belgian Pro League
+        "4336", // Greek Super League
+        "4399", // German 2. Bundesliga
+        "4401", // French Ligue 2
+        "4350", // Mexican Liga MX
+        "4668"  // Saudi Pro League
+    ];
 
     /// <summary>
     /// Maximum TheSportsDB requests per rolling minute. The free API key allows
     /// roughly 30, so the default leaves some headroom for other callers.
     /// </summary>
-    public int TheSportsDbRequestsPerMinute { get; set; } = 20;
+    public int TheSportsDbRequestsPerMinute { get; set; } = 25;
 
     /// <summary>How many TheSportsDB day requests may run in parallel.</summary>
     public int TheSportsDbConcurrency { get; set; } = 2;

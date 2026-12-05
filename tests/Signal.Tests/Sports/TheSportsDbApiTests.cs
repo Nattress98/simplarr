@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -197,6 +198,51 @@ public sealed class TheSportsDbApiTests
     }
 
     [Fact]
+    public async Task RetriesTransientRateLimitResponses()
+    {
+        const string golf = """
+            {
+              "events": [
+                {
+                  "idEvent": "2635975",
+                  "strTimestamp": "2026-12-04T00:00:00",
+                  "strEvent": "Capital.com Australian Open Round 2",
+                  "strSport": "Golf",
+                  "idLeague": "4426",
+                  "strLeague": "European Tour",
+                  "idHomeTeam": null,
+                  "idAwayTeam": null,
+                  "strPostponed": "no"
+                }
+              ]
+            }
+            """;
+        var handler = new SequenceHandler(
+            _ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero) }
+            },
+            _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(golf, Encoding.UTF8, "application/json")
+            });
+        var api = new TheSportsDbApi(
+            new StubHttpClientFactory(handler),
+            Options.Create(new SportsOptions
+            {
+                TheSportsDbBaseUrl = "https://sports.test",
+                TheSportsDbSports = ["Golf"],
+                TheSportsDbLeagues = []
+            }),
+            NullLogger<TheSportsDbApi>.Instance);
+
+        var snapshot = await api.GetSnapshotAsync(new DateTime(2026, 12, 4), new DateTime(2026, 12, 5));
+
+        Assert.Single(snapshot.Fixtures);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
     public async Task ReturnsEmptySnapshotWhenDisabled()
     {
         var handler = new StubHandler(_ => """{"events":null}""");
@@ -239,6 +285,18 @@ public sealed class TheSportsDbApiTests
             {
                 Content = new StringContent(respond(request.RequestUri!), Encoding.UTF8, "application/json")
             });
+        }
+    }
+
+    private sealed class SequenceHandler(params Func<Uri, HttpResponseMessage>[] responses) : HttpMessageHandler
+    {
+        public int CallCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var index = Math.Min(CallCount, responses.Length - 1);
+            CallCount++;
+            return Task.FromResult(responses[index](request.RequestUri!));
         }
     }
 }
