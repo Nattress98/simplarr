@@ -6,7 +6,16 @@ import './live.css'
 import './sports.css'
 import SportPage, { type SportsBroadcast, type TeamSummary } from './sports'
 import HomeDashboard from './home'
-import { HLS_PLAYER_CONFIG, MPEGTS_PLAYER_CONFIG, unsupportedAudioMessage } from './playerSupport'
+import {
+  HLS_PLAYER_CONFIG,
+  MPEGTS_PLAYER_CONFIG,
+  audioCodecLabel,
+  audioCompatEnabled,
+  canUseAudioCompat,
+  isCompatAudioCodec,
+  unsupportedAudioMessage,
+} from './playerSupport'
+import type { AudioCompatSession, AudioCompatStatus } from './audioCompat'
 
 type Installation = {
   name: string
@@ -24,6 +33,28 @@ type ProviderTest = { channelCount: number; channels: { name: string; category: 
 type LiveChannel = { id: number; providerId: number; providerName: string; name: string; originalName: string; logoUrl: string | null; category: string | null; language: string | null; country: string | null; channelNumber: string | null; quality: string | null; epgChannelId: string | null; isFavorite: boolean; lastSeenAtUtc: string }
 type LiveChannelPage = { items: LiveChannel[]; totalCount: number; page: number; pageSize: number; categories: string[]; languages: string[]; qualities: string[] }
 type ProviderSync = { providerId: number; channelCount: number; addedCount: number; updatedCount: number; syncedAtUtc: string }
+type ResolvedStream = { url: string; isHls: boolean; isTransportStream: boolean }
+
+function selectedChannelIdFromUrl() {
+  const value = new URLSearchParams(window.location.search).get('channel')
+  if (!value || !/^\d+$/.test(value)) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+function initialAppPage(): AppPage {
+  const page = window.location.hash.slice(1)
+  if (page === 'sports' || page === 'live' || page === 'guide' || page === 'home') return page
+  return selectedChannelIdFromUrl() === null ? 'home' : 'live'
+}
+
+function updateAppUrl(page: AppPage, channelId: number | null = null) {
+  const url = new URL(window.location.href)
+  if (channelId === null) url.searchParams.delete('channel')
+  else url.searchParams.set('channel', String(channelId))
+  url.hash = `#${page}`
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
 
 function App() {
   const [installation, setInstallation] = useState<Installation | null>(null)
@@ -44,7 +75,7 @@ function App() {
   const [providerError, setProviderError] = useState('')
   const [providerMessage, setProviderMessage] = useState('')
   const [providerBusy, setProviderBusy] = useState(false)
-  const [appPage, setAppPage] = useState<AppPage>(() => window.location.hash === '#sports' ? 'sports' : window.location.hash === '#live' ? 'live' : window.location.hash === '#guide' ? 'guide' : 'home')
+  const [appPage, setAppPage] = useState<AppPage>(initialAppPage)
   const [channelPage, setChannelPage] = useState<LiveChannelPage>({ items: [], totalCount: 0, page: 1, pageSize: 100, categories: [], languages: [], qualities: [] })
   const [channelSearch, setChannelSearch] = useState('')
   const [channelCategory, setChannelCategory] = useState('')
@@ -76,6 +107,8 @@ function App() {
   const [channelsLoading, setChannelsLoading] = useState(false)
   const [channelsError, setChannelsError] = useState('')
   const [playingChannel, setPlayingChannel] = useState<LiveChannel | null>(null)
+  const [playbackRestoreError, setPlaybackRestoreError] = useState('')
+  const selectedChannelId = selectedChannelIdFromUrl()
   const [syncBusy, setSyncBusy] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
   const [syncError, setSyncError] = useState('')
@@ -166,15 +199,41 @@ function App() {
   useEffect(() => {
     if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports') && (authScreen !== 'off' && authScreen !== 'authenticated')) {
       setAppPage('home')
-      window.history.replaceState(null, '', '#home')
+      updateAppUrl('home', selectedChannelId)
       return
     }
     if (appPage === 'sports' && apiState !== 'connected' && apiState !== 'loading') {
       setAppPage('home')
-      window.history.replaceState(null, '', '#home')
+      updateAppUrl('home')
       return
     }
-  }, [appPage, authScreen, apiState])
+  }, [appPage, authScreen, apiState, selectedChannelId])
+
+  useEffect(() => {
+    if (selectedChannelId === null || (appPage !== 'live' && appPage !== 'guide') ||
+        apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated') ||
+        playingChannel?.id === selectedChannelId)
+      return
+
+    const controller = new AbortController()
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+    fetch(`/api/v1/channels/${selectedChannelId}`, { headers, signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not restore the selected channel.'))
+        return await response.json() as LiveChannel
+      })
+      .then(channel => {
+        if (!controller.signal.aborted) {
+          setPlaybackRestoreError('')
+          setPlayingChannel(channel)
+        }
+      })
+      .catch(error => {
+        if (!controller.signal.aborted)
+          setPlaybackRestoreError(error instanceof Error ? error.message : 'Could not restore the selected channel.')
+      })
+    return () => controller.abort()
+  }, [selectedChannelId, appPage, apiState, authScreen, accessToken, playingChannel])
 
   const register = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -215,6 +274,11 @@ function App() {
       setSignedInAs(session.email)
       setPassword('')
       setAuthScreen('authenticated')
+      const channelId = selectedChannelIdFromUrl()
+      if (channelId !== null) {
+        setAppPage('live')
+        updateAppUrl('live', channelId)
+      }
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Could not sign in.')
     } finally {
@@ -227,6 +291,9 @@ function App() {
     setAccessToken('')
     setSignedInAs('')
     setAuthScreen('login')
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
+    updateAppUrl('home')
     setAuthMessage('You have signed out.')
   }
 
@@ -254,38 +321,43 @@ function App() {
 
   const navigateHome = (event?: MouseEvent<HTMLAnchorElement>) => {
     event?.preventDefault()
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
     setAppPage('home')
-    window.history.replaceState(null, '', '#home')
+    updateAppUrl('home')
   }
 
   const navigateSports = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     if (authScreen !== 'off' && authScreen !== 'authenticated') {
       setAppPage('home')
-      window.history.replaceState(null, '', '#home')
+      updateAppUrl('home', selectedChannelId)
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
     setSportsTeam('')
     setSportsSport('')
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
     setAppPage('sports')
-    window.history.replaceState(null, '', '#sports')
+    updateAppUrl('sports')
   }
 
   const navigateLive = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     if (authScreen !== 'off' && authScreen !== 'authenticated') {
       setAppPage('home')
+      updateAppUrl('home', selectedChannelId)
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
     setAppPage('live')
-    window.history.replaceState(null, '', '#live')
+    updateAppUrl('live', playingChannel?.id ?? null)
   }
 
   const switchLiveView = (view: 'live' | 'guide') => {
     setAppPage(view)
-    window.history.replaceState(null, '', view === 'guide' ? '#guide' : '#live')
+    updateAppUrl(view, playingChannel?.id ?? null)
   }
 
   const syncProviders = async () => {
@@ -326,6 +398,10 @@ function App() {
 
   const playChannel = (channel: LiveChannel) => {
     setPlayingChannel(channel)
+    setPlaybackRestoreError('')
+    const page = appPage === 'guide' ? 'guide' : 'live'
+    setAppPage(page)
+    updateAppUrl(page, channel.id)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -346,23 +422,23 @@ function App() {
       isFavorite: broadcast.isFavorite,
       lastSeenAtUtc: new Date().toISOString()
     })
-    setAppPage('live')
-    window.history.replaceState(null, '', '#live')
   }
 
   const openCategory = (category: string) => {
     setChannelCategory(category)
     setChannelPageNumber(1)
     setAppPage('live')
-    window.history.replaceState(null, '', '#live')
+    updateAppUrl('live', playingChannel?.id ?? null)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const openTeam = (team: TeamSummary) => {
     setSportsTeam(team.name)
     setSportsSport('')
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
     setAppPage('sports')
-    window.history.replaceState(null, '', '#sports')
+    updateAppUrl('sports')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -381,8 +457,10 @@ function App() {
   const openSport = (sport: string) => {
     setSportsTeam('')
     setSportsSport(sport)
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
     setAppPage('sports')
-    window.history.replaceState(null, '', '#sports')
+    updateAppUrl('sports')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -390,7 +468,7 @@ function App() {
     setChannelSearch(channel.name)
     setChannelPageNumber(1)
     setAppPage('guide')
-    window.history.replaceState(null, '', '#guide')
+    updateAppUrl('guide', playingChannel?.id ?? null)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -538,7 +616,7 @@ function App() {
             </div>
             <div className="home-bar-actions">
               <button type="button" className="home-bar-primary" onClick={() => openCategory('')}>Live TV</button>
-              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setSportsSport(''); setAppPage('sports'); window.history.replaceState(null, '', '#sports') }}>Sports</button>
+              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setSportsSport(''); setPlayingChannel(null); setPlaybackRestoreError(''); setAppPage('sports'); updateAppUrl('sports') }}>Sports</button>
               <button type="button" className="home-bar-ghost" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button>
             </div>
           </section>
@@ -623,7 +701,7 @@ function App() {
       </section></>}
       {appPage === 'sports' && <SportPage key={`${sportsTeam}\u0000${sportsSport}`} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
-        {(appPage === 'live' || appPage === 'guide') && playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => setPlayingChannel(null)} />}
+        {playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage) }} />}
         <div className="live-filters" aria-label="Filter channels">
           <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
           <SmartDropdown label="Category" value={channelCategory} placeholder="All categories" options={[{ value: '__favorites', label: '★ Favourites' }, ...[...channelPage.categories].sort((a, b) => Number(favoriteCategories.includes(b)) - Number(favoriteCategories.includes(a)) || a.localeCompare(b)).map(value => ({ value, label: value }))]} favoriteValues={favoriteCategories} onToggleFavorite={toggleFavoriteCategory} onChange={value => { setChannelCategory(value); setChannelPageNumber(1) }} />
@@ -639,7 +717,7 @@ function App() {
             </div>
           </div>
         </div>
-        {syncMessage && <p className="live-notice" role="status">{syncMessage}</p>}{syncError && <p className="live-error" role="alert">{syncError}</p>}{channelsError && <p className="live-error" role="alert">{channelsError}</p>}
+        {syncMessage && <p className="live-notice" role="status">{syncMessage}</p>}{syncError && <p className="live-error" role="alert">{syncError}</p>}{channelsError && <p className="live-error" role="alert">{channelsError}</p>}{playbackRestoreError && <p className="live-error" role="alert">{playbackRestoreError}</p>}
         {channelsLoading && channelPage.items.length === 0 && <p className="live-loading" role="status">Loading channels…</p>}
         {!channelsLoading && channelPage.totalCount === 0 && <div className="live-empty"><strong>{providers.length ? 'No channels synced yet' : 'Connect a provider to get started'}</strong><p>{providers.length ? 'Sync your provider to load its channel list.' : 'Add an M3U playlist or Xtream account to build your channel library.'}</p>{providers.length ? <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button> : <button type="button" className="secondary-button" onClick={() => navigateHome()}>Go to setup</button>}</div>}
         {channelPage.items.length > 0 && <>
@@ -763,12 +841,30 @@ function VirtualChannelGrid({ channels, onToggleFavorite, onPlay, onGuide }: { c
   </div>
 }
 
+function formatCompatMessage(status: AudioCompatStatus): string {
+  const source = audioCodecLabel(status.sourceCodec)
+  const target = status.targetCodec || 'a compatible codec'
+  const ahead = status.bufferedAhead >= 1 ? ` · ${Math.floor(status.bufferedAhead)}s buffered` : ''
+  switch (status.phase) {
+    case 'preparing':
+      return `Compatibility audio: converting ${source} to ${target} in your browser. The video stream is passed through unchanged.`
+    case 'buffering':
+      return `Compatibility audio: ${source} → ${target}${ahead}. Waiting for converted media to buffer…`
+    case 'playing':
+      return `Compatibility audio: ${source} → ${target}${ahead}. Audio is decoded and re-encoded in your browser; video is unchanged.`
+    case 'failed':
+      return status.detail ? `Compatibility audio failed: ${status.detail}` : 'Compatibility audio failed.'
+  }
+}
+
 function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const playerRef = useRef<HTMLElement>(null)
   const [loading, setLoading] = useState(true)
+  const [buffering, setBuffering] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
+  const [compat, setCompat] = useState<{ phase: AudioCompatStatus['phase']; message: string } | null>(null)
   const [theatre, setTheatre] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -817,89 +913,223 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     showControls()
   }
   const isLive = !Number.isFinite(duration)
+  const showBuffering = loading || buffering || compat?.phase === 'preparing' || compat?.phase === 'buffering'
 
   useEffect(() => {
     const controller = new AbortController()
-    let active = true
     const videoElement = videoRef.current
+    let active = true
     let hls: import('hls.js').default | undefined
     let transportStream: ReturnType<typeof import('mpegts.js').default.createPlayer> | undefined
+    let compatSession: AudioCompatSession | undefined
+    // Only ever try the compatibility layer once per channel load. A failed
+    // conversion falls back to native playback without offering the layer
+    // again, so a persistent problem cannot cause a switch loop.
+    let compatAttempted = false
+    let switchingToCompat = false
+
+    const stopNative = () => {
+      hls?.destroy()
+      hls = undefined
+      transportStream?.destroy()
+      transportStream = undefined
+    }
+
+    const requestPlayback = (playRequest: Promise<void> | void) => {
+      void Promise.resolve(playRequest).catch(error => {
+        // Autoplay can be blocked without a user gesture; keep the controls
+        // available instead of showing a misleading stream error.
+        if (!active) return
+        setLoading(false)
+        setBuffering(false)
+        if (videoElement && !videoElement.paused) return
+        if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return
+        setError(current => current || 'The browser could not start this stream. Select Play to try again.')
+      })
+    }
+
+    const resetVideo = (video: HTMLVideoElement) => {
+      try { video.pause() } catch { /* ignore */ }
+      video.removeAttribute('src')
+      video.load()
+    }
+
+    async function switchToCompat(source: ResolvedStream, sourceCodec: string | null) {
+      if (!active || compatAttempted || switchingToCompat) return
+      const video = videoElement
+      if (!video) return
+      if (!audioCompatEnabled() || !canUseAudioCompat()) return
+      compatAttempted = true
+      switchingToCompat = true
+      stopNative()
+      resetVideo(video)
+      setWarning('')
+      setCompat({
+        phase: 'preparing',
+        message: formatCompatMessage({ phase: 'preparing', sourceCodec, targetCodec: '', bufferedAhead: 0 }),
+      })
+      try {
+        // Give the provider a moment to release the connection the native
+        // player used; many IPTV accounts allow only one active session.
+        await new Promise(resolve => window.setTimeout(resolve, 350))
+        if (!active) return
+        const { startAudioCompat } = await import('./audioCompat')
+        let playbackStarted = false
+        let fallingBack = false
+        const session = await startAudioCompat({
+          video,
+          url: source.url,
+          hls: source.isHls,
+          sourceCodec,
+          signal: controller.signal,
+          onStatus: status => {
+            if (!active) return
+            if (status.phase === 'playing') playbackStarted = true
+            setCompat({ phase: status.phase, message: formatCompatMessage(status) })
+            if (status.phase !== 'failed' || !playbackStarted || fallingBack) return
+            // The conversion failed after playback had started. Restore native
+            // playback without offering the compatibility layer again.
+            fallingBack = true
+            compatSession = undefined
+            setCompat(null)
+            setWarning(`Compatibility audio failed: ${status.detail ?? 'unknown error'} Falling back to the browser's own player.`)
+            window.setTimeout(() => {
+              if (!active) return
+              void startNative(source, false).catch(fallbackError => {
+                if (active) {
+                  setLoading(false)
+                  setBuffering(false)
+                  setError(fallbackError instanceof Error ? fallbackError.message : 'Could not restart native playback.')
+                }
+              })
+            }, 200)
+          },
+        })
+        if (!active) {
+          session.stop()
+          return
+        }
+        compatSession = session
+      } catch (compatError) {
+        if (!active) return
+        const message = compatError instanceof Error ? compatError.message : String(compatError)
+        setCompat(null)
+        setWarning(`Compatibility audio failed: ${message} Falling back to the browser's own player.`)
+        // Restore native playback without offering the compatibility layer a
+        // second time.
+        try {
+          await startNative(source, false)
+        } catch (fallbackError) {
+          if (active) {
+            setLoading(false)
+            setBuffering(false)
+            setError(fallbackError instanceof Error ? fallbackError.message : 'Could not restart native playback.')
+          }
+        }
+      } finally {
+        switchingToCompat = false
+      }
+    }
+
+    async function startNative(source: ResolvedStream, allowCompat: boolean) {
+      const video = videoElement
+      if (!active || !video) return
+      const compatPossible = allowCompat && audioCompatEnabled() && canUseAudioCompat()
+
+      if (source.isHls) {
+        const { default: Hls } = await import('hls.js')
+        if (!active) return
+        if (Hls.isSupported()) {
+          const player = new Hls(HLS_PLAYER_CONFIG)
+          hls = player
+          player.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal && active && !switchingToCompat) {
+              const message = data.type === Hls.ErrorTypes.NETWORK_ERROR
+                ? 'The browser could not load the provider playlist or segments. The provider may block browser CORS requests.'
+                : data.type === Hls.ErrorTypes.MEDIA_ERROR
+                  ? 'The browser received the stream but could not decode its media format.'
+                  : 'The provider could not play this stream in the browser.'
+              setLoading(false)
+              setBuffering(false)
+              setError(current => current || message)
+            }
+          })
+          player.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (!active) return
+            const audioCodecs = [
+              ...player.levels.map(level => level.audioCodec),
+              ...player.audioTracks.map(track => track.audioCodec),
+            ]
+            if (compatPossible && audioCodecs.some(codec => isCompatAudioCodec(codec) && unsupportedAudioMessage(codec))) {
+              const sourceCodec = audioCodecs.find(codec => isCompatAudioCodec(codec)) ?? null
+              window.setTimeout(() => { void switchToCompat(source, sourceCodec) }, 0)
+              return
+            }
+            if (!compatAttempted) {
+              const audioWarning = audioCodecs.map(codec => unsupportedAudioMessage(codec)).find(Boolean)
+              if (audioWarning) setWarning(audioWarning)
+            }
+            requestPlayback(video.play())
+          })
+          player.loadSource(source.url)
+          player.attachMedia(video)
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = source.url
+          requestPlayback(video.play())
+        } else {
+          throw new Error('This browser cannot play HLS streams.')
+        }
+      } else if (source.isTransportStream) {
+        const { default: mpegts } = await import('mpegts.js')
+        if (!active) return
+        if (!mpegts.isSupported()) throw new Error('This browser cannot play MPEG-TS streams.')
+        const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, MPEGTS_PLAYER_CONFIG)
+        transportStream = player
+        player.on(mpegts.Events.MEDIA_INFO, (info: { audioCodec?: string }) => {
+          if (!active) return
+          if (compatPossible && isCompatAudioCodec(info.audioCodec) && unsupportedAudioMessage(info.audioCodec)) {
+            window.setTimeout(() => { void switchToCompat(source, info.audioCodec ?? null) }, 0)
+            return
+          }
+          if (!compatAttempted) {
+            const audioWarning = unsupportedAudioMessage(info.audioCodec)
+            if (audioWarning) setWarning(audioWarning)
+          }
+        })
+        player.on(mpegts.Events.ERROR, (type: string, details: string, info?: { msg?: string }) => {
+          if (!active || switchingToCompat) return
+          if (type === mpegts.ErrorTypes.MEDIA_ERROR && details === mpegts.ErrorDetails.MEDIA_MSE_ERROR &&
+            /addSourceBuffer|can'?t play type|not supported/i.test(info?.msg ?? '')) {
+            setWarning(current => current || 'Video is playing without sound because this browser cannot decode the channel\'s audio track. Try another quality of this channel or a device that supports its audio format.')
+            return
+          }
+          setLoading(false)
+          setBuffering(false)
+          setError(current => current || (type === mpegts.ErrorTypes.NETWORK_ERROR
+            ? 'The provider rejected the stream or blocked browser access.'
+            : 'The browser could not decode this provider stream.'))
+        })
+        player.attachMediaElement(video)
+        player.load()
+        requestPlayback(player.play())
+      } else {
+        video.src = source.url
+        requestPlayback(video.play())
+      }
+    }
+
     const play = async () => {
       try {
         const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
         const response = await fetch(`/api/v1/channels/${channel.id}/play`, { headers, signal: controller.signal, cache: 'no-store' })
         if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not resolve this stream.'))
-        const source = await response.json() as { url: string; isHls: boolean; isTransportStream: boolean }
+        const source = await response.json() as ResolvedStream
         if (!active) return
-        const video = videoElement
-        if (!video) return
-
-        if (source.isHls) {
-          const { default: Hls } = await import('hls.js')
-          if (!active) return
-          if (Hls.isSupported()) {
-            const player = new Hls(HLS_PLAYER_CONFIG)
-            hls = player
-            player.on(Hls.Events.ERROR, (_event, data) => {
-              if (data.fatal && active) {
-                const message = data.type === Hls.ErrorTypes.NETWORK_ERROR
-                  ? 'The browser could not load the provider playlist or segments. The provider may block browser CORS requests.'
-                  : data.type === Hls.ErrorTypes.MEDIA_ERROR
-                    ? 'The browser received the stream but could not decode its media format.'
-                    : 'The provider could not play this stream in the browser.'
-                setError(current => current || message)
-              }
-            })
-            player.on(Hls.Events.MANIFEST_PARSED, () => {
-              const audioTracks = [
-                ...player.levels.map(level => level.audioCodec),
-                ...player.audioTracks.map(track => track.audioCodec),
-              ]
-              const audioWarning = audioTracks.map(codec => unsupportedAudioMessage(codec)).find(Boolean)
-              if (audioWarning) setWarning(audioWarning)
-              void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
-            })
-            player.loadSource(source.url)
-            player.attachMedia(video)
-          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-            video.src = source.url
-            void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
-          } else {
-            throw new Error('This browser cannot play HLS streams.')
-          }
-        } else if (source.isTransportStream) {
-          const { default: mpegts } = await import('mpegts.js')
-          if (!active) return
-          if (!mpegts.isSupported()) throw new Error('This browser cannot play MPEG-TS streams.')
-          const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, MPEGTS_PLAYER_CONFIG)
-          transportStream = player
-          player.on(mpegts.Events.MEDIA_INFO, (info: { audioCodec?: string }) => {
-            if (!active) return
-            const audioWarning = unsupportedAudioMessage(info.audioCodec)
-            if (audioWarning) setWarning(audioWarning)
-          })
-          player.on(mpegts.Events.ERROR, (type: string, details: string, info?: { msg?: string }) => {
-            if (!active) return
-            if (type === mpegts.ErrorTypes.MEDIA_ERROR && details === mpegts.ErrorDetails.MEDIA_MSE_ERROR &&
-              /addSourceBuffer|can'?t play type|not supported/i.test(info?.msg ?? '')) {
-              setWarning(current => current || 'Video is playing without sound because this browser cannot decode the channel\'s audio track. Try another quality of this channel or a device that supports its audio format.')
-              return
-            }
-            setError(current => current || (type === mpegts.ErrorTypes.NETWORK_ERROR
-              ? 'The provider rejected the stream or blocked browser access.'
-              : 'The browser could not decode this provider stream.'))
-          })
-          player.attachMediaElement(video)
-          player.load()
-          void Promise.resolve(player.play()).catch(() => setError('Press play in the video controls to start this stream.'))
-        } else {
-          video.src = source.url
-          void video.play().catch(() => setError('Press play in the video controls to start this stream.'))
-        }
-        setLoading(false)
+        await startNative(source, true)
       } catch (playError) {
         if (active && !controller.signal.aborted) {
           setLoading(false)
+          setBuffering(false)
           setError(playError instanceof Error ? playError.message : 'Could not start this stream.')
         }
       }
@@ -908,10 +1138,10 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     return () => {
       active = false
       controller.abort()
-      hls?.destroy()
-      transportStream?.destroy()
+      stopNative()
+      compatSession?.stop()
       if (videoElement) {
-        videoElement.pause()
+        try { videoElement.pause() } catch { /* ignore */ }
         videoElement.removeAttribute('src')
         videoElement.load()
       }
@@ -927,13 +1157,19 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
           aria-label={channel.name}
           onClick={togglePlay}
           onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlaying={() => { setLoading(false); setBuffering(false); setError('') }}
+          onPause={() => { setPlaying(false); setBuffering(false) }}
+          onWaiting={() => setBuffering(true)}
           onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
           onDurationChange={event => setDuration(event.currentTarget.duration)}
           onVolumeChange={event => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted) }}
-          onError={() => setError(current => current || 'The provider stream could not be played in this browser.')}
+          onError={() => { setLoading(false); setBuffering(false); setError(current => current || 'The provider stream could not be played in this browser.') }}
         />
-        {loading && <div className="player-loading" role="status">Connecting to provider…</div>}
+        {showBuffering && <div className="player-loading" role="status">
+          <span className="player-loading-spinner" aria-hidden="true" />
+          <span>{compat && compat.phase !== 'failed' ? 'Buffering stream…' : loading ? 'Connecting to provider…' : 'Buffering video…'}</span>
+          {compat && compat.phase !== 'failed' && <small className="player-loading-detail">Browser audio transcoding is in progress</small>}
+        </div>}
         <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
           <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
           <button type="button" className="player-control-button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeMutedIcon /> : <VolumeIcon />}</button>
@@ -949,6 +1185,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
       <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>
       {error && <p className="player-error" role="alert">{error}</p>}
       {warning && <p className="player-warning" role="status">{warning}</p>}
+      {compat && <p className={`player-compat ${compat.phase === 'failed' ? 'failed' : ''}`} role="status">{compat.message}</p>}
       <ProgrammeList channel={channel} accessToken={accessToken} />
     </section>
 }
