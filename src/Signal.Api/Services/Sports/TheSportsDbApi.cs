@@ -18,6 +18,8 @@ public sealed class TheSportsDbApi(
     ILogger<TheSportsDbApi> logger) : ISportsDataProvider
 {
     private static readonly SemaphoreSlim RateLimitGate = new(1, 1);
+    private static readonly object RateLimitLock = new();
+    private static readonly Queue<DateTime> RequestTimestamps = new();
     private static readonly Dictionary<string, (string Country, string Region)> LeagueAreas = new(StringComparer.Ordinal)
     {
         ["4482"] = ("England", "Europe"),      // FA Cup
@@ -72,6 +74,29 @@ public sealed class TheSportsDbApi(
         return new SportsDataSnapshot(competitions.Values.ToArray(), teams.Values.ToArray(), fixtures.Values.ToArray());
     }
 
+    private async Task WaitForRateLimitAsync(CancellationToken cancellationToken)
+    {
+        var limit = Math.Max(1, _options.TheSportsDbRequestsPerMinute);
+        var window = TimeSpan.FromMinutes(1);
+        while (true)
+        {
+            TimeSpan wait;
+            lock (RateLimitLock)
+            {
+                var now = DateTime.UtcNow;
+                while (RequestTimestamps.Count > 0 && now - RequestTimestamps.Peek() >= window)
+                    RequestTimestamps.Dequeue();
+                if (RequestTimestamps.Count < limit)
+                {
+                    RequestTimestamps.Enqueue(now);
+                    return;
+                }
+                wait = window - (now - RequestTimestamps.Peek());
+            }
+            await Task.Delay(wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1), cancellationToken);
+        }
+    }
+
     private async Task<JsonDocument> FetchDayAsync(
         DateTime date,
         string? sport,
@@ -81,7 +106,7 @@ public sealed class TheSportsDbApi(
         await RateLimitGate.WaitAsync(cancellationToken);
         try
         {
-            await Task.Delay(100, cancellationToken);
+            await WaitForRateLimitAsync(cancellationToken);
             var baseUrl = _options.TheSportsDbBaseUrl.TrimEnd('/');
             var key = Uri.EscapeDataString(_options.TheSportsDbApiKey);
             var url = $"{baseUrl}/api/v1/json/{key}/eventsday.php?d={date:yyyy-MM-dd}";

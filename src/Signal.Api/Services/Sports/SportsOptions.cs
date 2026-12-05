@@ -25,10 +25,20 @@ public sealed class SportsOptions
     public string TheSportsDbBaseUrl { get; set; } = "https://www.thesportsdb.com";
 
     /// <summary>Non-football sports to import from TheSportsDB.</summary>
-    public string[] TheSportsDbSports { get; set; } = ["Golf", "Motorsport"];
+    public string[] TheSportsDbSports { get; set; } =
+    [
+        "Golf", "Motorsport", "Basketball", "American Football", "Baseball", "Ice Hockey",
+        "Rugby", "Tennis", "Cricket", "Boxing", "Darts", "Cycling"
+    ];
 
     /// <summary>Extra soccer league ids to import from TheSportsDB (FA Cup, Europa League).</summary>
     public string[] TheSportsDbLeagues { get; set; } = ["4482", "4481"];
+
+    /// <summary>
+    /// Maximum TheSportsDB requests per rolling minute. The free API key allows
+    /// roughly 30, so the default leaves some headroom for other callers.
+    /// </summary>
+    public int TheSportsDbRequestsPerMinute { get; set; } = 20;
 
     /// <summary>How many TheSportsDB day requests may run in parallel.</summary>
     public int TheSportsDbConcurrency { get; set; } = 2;
