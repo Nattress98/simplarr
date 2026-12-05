@@ -347,9 +347,18 @@ function SmartMultiSelect({ label, noun, selected, placeholder, options, onToggl
       <span>{triggerLabel}</span><span className="smart-chevron" aria-hidden="true">⌄</span>
     </button>
     {open && <div className="smart-menu">
-      <input autoFocus type="search" className="smart-search" aria-label={`Search ${label.toLowerCase()}`} placeholder={`Find ${label.toLowerCase()}…`} value={query} onChange={event => setQuery(event.target.value)} />
+      <div className="smart-menu-head">
+        <input autoFocus type="search" className="smart-search" aria-label={`Search ${label.toLowerCase()}`} placeholder={`Find ${label.toLowerCase()}…`} value={query} onChange={event => setQuery(event.target.value)} />
+        <button
+          type="button"
+          className="sport-ms-clear"
+          aria-label="Clear selection"
+          title="Clear selection"
+          onClick={onClear}
+          disabled={selected.length === 0}
+        >✕</button>
+      </div>
       <div className="smart-options sport-ms-options" role="listbox" aria-label={label} aria-multiselectable="true">
-        {selected.length > 0 && <button type="button" className="sport-ms-clear" onClick={onClear}>Clear selection</button>}
         {visible.length > 0 ? visible.map(option => <label className="sport-ms-option" key={option.value}>
           <span>{option.label}</span>
           <input type="checkbox" checked={selected.includes(option.value)} onChange={() => onToggle(option.value)} />
