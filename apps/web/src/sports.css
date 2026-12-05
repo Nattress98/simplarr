@@ -216,9 +216,13 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  height: auto;
+  max-height: 278px;
+  overflow-y: auto;
 }
 
 .sport-ms-clear {
+  flex: 0 0 auto;
   align-self: flex-start;
   margin: 0 0 4px;
   padding: 4px 8px;
@@ -235,6 +239,7 @@
 
 .sport-ms-option {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 9px;
