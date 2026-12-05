@@ -91,7 +91,7 @@ public static class SportsEndpoints
             var limit = Math.Clamp(pageSize ?? 24, 1, 100);
             var query = FixtureQuery(db)
                 .Where(item => item.HomeTeamId == id || item.AwayTeamId == id);
-            if (live == true) query = query.Where(item => item.Status == FixtureStatus.Live || item.Status == FixtureStatus.HalfTime);
+            if (live == true) query = FilterByStatus(query, FixtureStatus.Live, DateTime.UtcNow);
 
             return Results.Ok(await PageAsync(query, pageNumber, limit, db, options.Value.AutoMatchThreshold, cancellationToken));
         });
@@ -231,8 +231,8 @@ public static class SportsEndpoints
             var pattern = $"%{team.Trim()}%";
             query = query.Where(item => EF.Functions.Like(item.HomeTeam!.Name, pattern) || EF.Functions.Like(item.AwayTeam!.Name, pattern));
         }
-        if (live == true) query = query.Where(item => item.Status == FixtureStatus.Live || item.Status == FixtureStatus.HalfTime);
-        else if (!string.IsNullOrWhiteSpace(status)) query = query.Where(item => item.Status == status);
+        if (live == true) query = FilterByStatus(query, FixtureStatus.Live, DateTime.UtcNow);
+        else if (!string.IsNullOrWhiteSpace(status)) query = FilterByStatus(query, status, DateTime.UtcNow);
         if (!string.IsNullOrWhiteSpace(language)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Language == language));
         if (!string.IsNullOrWhiteSpace(quality)) query = query.Where(item => item.Broadcasts.Any(broadcast => broadcast.Channel!.Quality == quality));
 
@@ -251,6 +251,34 @@ public static class SportsEndpoints
             if (end.HasValue) query = query.Where(item => item.ScheduledAtUtc < end.Value);
         }
         return query.OrderBy(item => item.ScheduledAtUtc);
+    }
+
+    private static IQueryable<Fixture> FilterByStatus(IQueryable<Fixture> query, string status, DateTime nowUtc)
+    {
+        var finishedBeforeUtc = nowUtc.AddMinutes(-FixtureStatus.SoccerMatchDurationMinutes);
+        if (status == FixtureStatus.Live)
+        {
+            return query.Where(item =>
+                ((item.Status == FixtureStatus.Live || item.Status == FixtureStatus.HalfTime) &&
+                 (item.Competition!.Sport != "Soccer" || item.ScheduledAtUtc > finishedBeforeUtc)) ||
+                (item.Status == FixtureStatus.Scheduled &&
+                 item.Competition!.Sport == "Soccer" &&
+                 item.ScheduledAtUtc <= nowUtc &&
+                 item.ScheduledAtUtc > finishedBeforeUtc));
+        }
+
+        if (status == FixtureStatus.Finished)
+        {
+            return query.Where(item =>
+                item.Status == FixtureStatus.Finished ||
+                (item.Competition!.Sport == "Soccer" &&
+                 item.ScheduledAtUtc <= finishedBeforeUtc &&
+                 (item.Status == FixtureStatus.Scheduled ||
+                  item.Status == FixtureStatus.Live ||
+                  item.Status == FixtureStatus.HalfTime)));
+        }
+
+        return query.Where(item => item.Status == status);
     }
 
     private static async Task<FixturePage> PageAsync(
@@ -281,7 +309,7 @@ public static class SportsEndpoints
         fixture.HomeTeam is null ? null : ToTeam(fixture.HomeTeam),
         fixture.AwayTeam is null ? null : ToTeam(fixture.AwayTeam),
         fixture.ScheduledAtUtc,
-        fixture.Status,
+        FixtureStatus.AtTime(fixture.Status, fixture.Competition?.Sport, fixture.ScheduledAtUtc, DateTime.UtcNow),
         fixture.HomeScore,
         fixture.AwayScore,
         fixture.Broadcasts

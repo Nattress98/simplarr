@@ -155,6 +155,18 @@ if ($env:SIGNAL_M3U_URL) { Resolve-DnsName (([uri]$env:SIGNAL_M3U_URL).DnsSafeHo
 
 If resolution fails, verify the provider's current server/playlist host and that your machine's DNS or VPN can resolve it. If it resolves, retry the tests; an HTTP response error then points to the URL, credentials, or provider endpoint instead.
 
+## Playback troubleshooting
+
+Signal plays provider streams directly in the browser and never proxies or transcodes them on the server, so playback depends on the browser's own codec support. UHD feeds commonly use HEVC video with Dolby Digital Plus (E-AC-3) or Dolby Digital (AC-3) audio. When the browser cannot decode that audio, the player can start an optional client-side compatibility layer: it reads the provider stream directly, copies the video packets unchanged, decodes AC-3/E-AC-3 with a WebAssembly decoder, re-encodes the audio as AAC (or Opus), and feeds the result to the video element through Media Source Extensions. A small status line beneath the player reports what the layer is doing.
+
+The layer starts only after the native player reports unsupported Dolby audio, so channels that already work are unaffected. It needs Media Source Extensions, Web Workers with WebAssembly support, and a provider that allows browser (CORS) access to the stream. If it cannot start, the player returns to native playback and keeps the usual no-audio warning. If the browser also cannot play the channel's video inside MP4 (for example HEVC on a device without HEVC support), the layer falls back rather than re-encoding video.
+
+The layer is enabled by default. Disable it for a build with `VITE_AUDIO_COMPAT=off`, or for one browser with `localStorage.setItem('signal:audio-compat', 'off')` followed by a reload.
+
+The layer uses Mediabunny and its AC-3 decoder and AAC encoder packages (`mediabunny`, `@mediabunny/ac3`, `@mediabunny/aac-encoder`), all MPL-2.0. The decoder and encoder packages use WebAssembly builds of FFmpeg components, so review the FFmpeg LGPL terms and Mediabunny's MPL-2.0 obligations before commercial distribution. If you deploy a Content-Security-Policy, allow `blob:` workers and WebAssembly (`'wasm-unsafe-eval'`); the codec workers are created from blob URLs.
+
+Live HLS and MPEG-TS playback keep a few seconds of extra buffer to absorb provider jitter. Persistent stuttering usually indicates provider network problems rather than a player setting.
+
 ## Scope
 
 Provider sync, channel persistence, playback, and sports fixture/broadcast discovery are implemented. Signal never proxies or relays video; it only resolves a provider stream URL for direct client playback.

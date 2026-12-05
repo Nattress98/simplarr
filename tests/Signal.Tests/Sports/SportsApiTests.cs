@@ -79,6 +79,7 @@ public sealed class SportsApiTests
         using var client = factory.CreateClient();
         await SeedChannelAsync(factory);
         await client.PostAsync("/api/v1/sports/sync", null);
+        await SetFixtureStatusAsync(factory, FixtureStatus.Live, DateTime.UtcNow.AddMinutes(-30));
 
         var live = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures/live");
         Assert.Equal(1, live.GetProperty("totalCount").GetInt32());
@@ -88,6 +89,32 @@ public sealed class SportsApiTests
         Assert.Equal(0, german.GetProperty("totalCount").GetInt32());
         var english = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?language=English&quality=HD");
         Assert.Equal(1, english.GetProperty("totalCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task DerivesSoccerStatusFromKickoffWithoutRefreshingProvider()
+    {
+        await using var factory = new SportsApiFactory();
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory);
+        await client.PostAsync("/api/v1/sports/sync", null);
+
+        await SetFixtureStatusAsync(factory, FixtureStatus.Scheduled, DateTime.UtcNow.AddMinutes(-30));
+        var upcomingStatus = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.Equal("Live", upcomingStatus.GetProperty("items")[0].GetProperty("status").GetString());
+        var live = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures/live");
+        Assert.Equal(1, live.GetProperty("totalCount").GetInt32());
+
+        await SetFixtureStatusAsync(factory, FixtureStatus.Live, DateTime.UtcNow.AddMinutes(-160));
+        var finishedStatus = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/sports/fixtures?from={DateTime.UtcNow.Date.AddDays(-1):yyyy-MM-dd}&to={DateTime.UtcNow.Date.AddDays(1):yyyy-MM-dd}");
+        Assert.Equal("Finished", finishedStatus.GetProperty("items")[0].GetProperty("status").GetString());
+        var finished = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/sports/fixtures?status=Finished&from={DateTime.UtcNow.Date.AddDays(-1):yyyy-MM-dd}&to={DateTime.UtcNow.Date.AddDays(1):yyyy-MM-dd}");
+        Assert.Equal(1, finished.GetProperty("totalCount").GetInt32());
+        var noLongerLive = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures/live");
+        Assert.Equal(0, noLongerLive.GetProperty("totalCount").GetInt32());
+        Assert.Equal(1, factory.Services.GetRequiredService<SportsTestData>().SnapshotCalls);
     }
 
     [Fact]
@@ -299,6 +326,16 @@ public sealed class SportsApiTests
         await db.SaveChangesAsync();
     }
 
+    private static async Task SetFixtureStatusAsync(SportsApiFactory factory, string status, DateTime scheduledAtUtc)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
+        var fixture = await db.Fixtures.SingleAsync();
+        fixture.Status = status;
+        fixture.ScheduledAtUtc = scheduledAtUtc;
+        await db.SaveChangesAsync();
+    }
+
     private sealed class SportsTestData
     {
         public DateTime Kickoff { get; } = DateTime.UtcNow.Date.AddHours(20);
@@ -308,6 +345,7 @@ public sealed class SportsApiTests
         public bool SportEvent { get; init; }
         public DateTime? LastFromUtc { get; set; }
         public DateTime? LastToUtc { get; set; }
+        public int SnapshotCalls { get; set; }
     }
 
     private sealed class FakeSportsDataProvider(SportsTestData data) : ISportsDataProvider
@@ -316,6 +354,7 @@ public sealed class SportsApiTests
 
         public Task<SportsDataSnapshot> GetSnapshotAsync(DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
         {
+            data.SnapshotCalls++;
             data.LastFromUtc = fromUtc;
             data.LastToUtc = toUtc;
             var competitions = new List<ExternalCompetition>
