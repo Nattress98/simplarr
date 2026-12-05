@@ -236,6 +236,7 @@
 .sport-ms-option {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 9px;
   height: 34px;
   padding: 0 8px;
@@ -248,12 +249,37 @@
 .sport-ms-option:hover { color: #fff; background: #2a2a31; }
 
 .sport-ms-option input {
+  position: relative;
+  flex: 0 0 auto;
   width: 16px;
   height: 16px;
   margin: 0;
-  accent-color: #ffcc65;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1.5px solid #74747f;
+  border-radius: 4px;
+  background: transparent;
   cursor: pointer;
 }
+
+.sport-ms-option input:checked {
+  border-color: #ed3445;
+  background: #ed3445;
+}
+
+.sport-ms-option input:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.sport-ms-option input:focus-visible { outline: 2px solid #ed3445; outline-offset: 1px; }
 
 .sport-ms-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

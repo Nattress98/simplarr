@@ -347,8 +347,8 @@ function SmartMultiSelect({ label, selected, placeholder, options, onToggle, onC
       <div className="smart-options sport-ms-options" role="listbox" aria-label={label} aria-multiselectable="true">
         {selected.length > 0 && <button type="button" className="sport-ms-clear" onClick={onClear}>Clear selection</button>}
         {visible.length > 0 ? visible.map(option => <label className="sport-ms-option" key={option}>
-          <input type="checkbox" checked={selected.includes(option)} onChange={() => onToggle(option)} />
           <span>{option}</span>
+          <input type="checkbox" checked={selected.includes(option)} onChange={() => onToggle(option)} />
         </label>) : <p className="smart-no-options">No matching sports</p>}
       </div>
     </div>}
@@ -397,6 +397,21 @@ function SportPage({
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
 
   const sportKey = selectedSports.join(',')
+
+  // Keep the competition list in sync with the chosen sports so users only see
+  // competitions that can actually match the current sport filter.
+  const competitionOptions = useMemo(() => {
+    const sports = new Set(selectedSports)
+    return [...page.competitions]
+      .filter(competition => sports.size === 0 || sports.has(competition.sport))
+      .sort((a, b) => compareCompetitions(a.name, b.name))
+      .map(competition => ({ value: String(competition.id), label: competition.name }))
+  }, [page.competitions, selectedSports])
+
+  useEffect(() => {
+    if (!competitionId) return
+    if (!competitionOptions.some(option => option.value === competitionId)) setCompetitionId('')
+  }, [competitionId, competitionOptions])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -553,7 +568,7 @@ function SportPage({
           label="Competition"
           value={competitionId}
           placeholder="All competitions"
-          options={[...page.competitions].sort((a, b) => compareCompetitions(a.name, b.name)).map(competition => ({ value: String(competition.id), label: competition.name }))}
+          options={competitionOptions}
           onChange={setCompetitionId}
         />
         <SmartSelect
