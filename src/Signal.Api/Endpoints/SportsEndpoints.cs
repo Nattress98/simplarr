@@ -97,7 +97,7 @@ public static class SportsEndpoints
         });
 
         group.MapGet("/fixtures", async (
-            int? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
+            string? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
             DateTime? date, DateTime? from, DateTime? to, string? language, string? quality,
             int? page, int? pageSize, SignalDbContext db, IOptions<SportsOptions> options, CancellationToken cancellationToken) =>
         {
@@ -203,13 +203,29 @@ public static class SportsEndpoints
         .Include(item => item.Broadcasts).ThenInclude(broadcast => broadcast.Channel)!.ThenInclude(channel => channel!.Provider);
 
     private static IQueryable<Fixture> FilterFixtures(
-        SignalDbContext db, int? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
+        SignalDbContext db, string? competitionId, int? teamId, string? team, string? status, bool? live, string? sport,
         DateTime? date, DateTime? from, DateTime? to, string? language, string? quality)
     {
         var query = FixtureQuery(db);
-        if (competitionId.HasValue) query = query.Where(item => item.CompetitionId == competitionId.Value);
+        if (!string.IsNullOrWhiteSpace(competitionId))
+        {
+            // Accept a single competition id or a comma-separated multiselect list.
+            var ids = competitionId.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(value => int.TryParse(value, out var id) ? id : (int?)null)
+                .Where(id => id.HasValue)
+                .Select(id => id!.Value)
+                .ToArray();
+            if (ids.Length == 1) query = query.Where(item => item.CompetitionId == ids[0]);
+            else if (ids.Length > 1) query = query.Where(item => ids.Contains(item.CompetitionId));
+        }
         if (teamId.HasValue) query = query.Where(item => item.HomeTeamId == teamId.Value || item.AwayTeamId == teamId.Value);
-        if (!string.IsNullOrWhiteSpace(sport)) query = query.Where(item => item.Competition!.Sport == sport);
+        if (!string.IsNullOrWhiteSpace(sport))
+        {
+            // Accept a single sport or a comma-separated multiselect list (e.g. "Golf,Motorsport").
+            var sports = sport.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (sports.Length == 1) query = query.Where(item => item.Competition!.Sport == sports[0]);
+            else if (sports.Length > 1) query = query.Where(item => sports.Contains(item.Competition!.Sport));
+        }
         if (!string.IsNullOrWhiteSpace(team))
         {
             var pattern = $"%{team.Trim()}%";

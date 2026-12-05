@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import './sports.css'
 
 export type TeamSummary = {
@@ -165,6 +165,12 @@ function soonLabel(diff: number) {
   return minutes <= 1 ? 'Starting soon' : `In ${minutes}m`
 }
 
+function matchesSport(text: string, query: string) {
+  const term = query.trim().toLocaleLowerCase()
+  if (!term) return true
+  return text.toLocaleLowerCase().includes(term)
+}
+
 function FollowButton({ team, following, onToggle }: { team: TeamSummary; following: boolean; onToggle: () => void }) {
   return <button
     type="button"
@@ -263,6 +269,105 @@ function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onP
   </>
 }
 
+// Single-select dropdown that mirrors the Live TV "Category" control so the
+// sports filters share the same styling and behaviour.
+function SmartSelect({ label, value, placeholder, options, onChange }: {
+  label: string
+  value: string
+  placeholder: string
+  options: { value: string; label: string }[]
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false) }
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key) }
+  }, [open])
+  const selected = options.find(option => option.value === value)
+  const visible = options.filter(option => matchesSport(option.label, query))
+  return <div className="smart-dropdown" ref={rootRef}>
+    <span className="smart-label">{label}</span>
+    <button type="button" className="smart-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(current => !current); setQuery('') }}>
+      <span>{selected?.label ?? placeholder}</span><span className="smart-chevron" aria-hidden="true">⌄</span>
+    </button>
+    {open && <div className="smart-menu">
+      <input autoFocus type="search" className="smart-search" aria-label={`Search ${label.toLowerCase()}`} placeholder={`Find ${label.toLowerCase()}…`} value={query} onChange={event => setQuery(event.target.value)} />
+      <div className="smart-options" role="listbox" aria-label={label}>
+        {visible.length > 0 ? visible.map(option => <button
+          type="button"
+          role="option"
+          aria-selected={value === option.value}
+          className="smart-option"
+          key={option.value}
+          onClick={() => { onChange(option.value); setOpen(false) }}
+        >{option.label}</button>) : <p className="smart-no-options">No matching options</p>}
+      </div>
+    </div>}
+  </div>
+}
+
+// Multiselect dropdown: same look as the Live TV "Category" control but every
+// row carries a checkbox so several values can be filtered at once.
+function SmartMultiSelect({ label, noun, selected, placeholder, options, onToggle, onClear }: {
+  label: string
+  noun: string
+  selected: string[]
+  placeholder: string
+  options: { value: string; label: string }[]
+  onToggle: (value: string) => void
+  onClear: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false) }
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key) }
+  }, [open])
+  const visible = options.filter(option => matchesSport(option.label, query))
+  const selectedLabels = selected
+    .map(value => options.find(option => option.value === value)?.label)
+    .filter((label): label is string => Boolean(label))
+  const triggerLabel = selected.length === 0
+    ? placeholder
+    : selected.length === 1 ? selectedLabels[0] ?? placeholder : `${selected.length} ${noun}`
+  return <div className="smart-dropdown" ref={rootRef}>
+    <span className="smart-label">{label}</span>
+    <button type="button" className="smart-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(current => !current); setQuery('') }}>
+      <span>{triggerLabel}</span><span className="smart-chevron" aria-hidden="true">⌄</span>
+    </button>
+    {open && <div className="smart-menu">
+      <div className="smart-menu-head">
+        <input autoFocus type="search" className="smart-search" aria-label={`Search ${label.toLowerCase()}`} placeholder={`Find ${label.toLowerCase()}…`} value={query} onChange={event => setQuery(event.target.value)} />
+        <button
+          type="button"
+          className="sport-ms-clear"
+          aria-label="Clear selection"
+          title="Clear selection"
+          onClick={onClear}
+          disabled={selected.length === 0}
+        >✕</button>
+      </div>
+      <div className="smart-options sport-ms-options" role="listbox" aria-label={label} aria-multiselectable="true">
+        {visible.length > 0 ? visible.map(option => <label className="sport-ms-option" key={option.value}>
+          <span>{option.label}</span>
+          <input type="checkbox" checked={selected.includes(option.value)} onChange={() => onToggle(option.value)} />
+        </label>) : <p className="smart-no-options">No matching {noun}</p>}
+      </div>
+    </div>}
+  </div>
+}
+
 function SportPage({
   accessToken, onPlay, followedTeams, onToggleFollow, followedSports, onToggleSport,
   initialTeam = '', initialSport = ''
@@ -282,9 +387,16 @@ function SportPage({
   const [error, setError] = useState('')
   const [reloadVersion, setReloadVersion] = useState(0)
 
-  const [competitionId, setCompetitionId] = useState('')
+  const [selectedCompetitions, setSelectedCompetitions] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('signal.sportsCompetitions') ?? '[]') as unknown
+      return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
+    } catch {
+      return []
+    }
+  })
   const [team, setTeam] = useState(initialTeam)
-  const [sport, setSport] = useState(initialSport)
+  const [selectedSports, setSelectedSports] = useState<string[]>(() => initialSport ? [initialSport] : [])
   const [language, setLanguage] = useState('')
   const [quality, setQuality] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -304,15 +416,42 @@ function SportPage({
 
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
 
+  const sportKey = selectedSports.join(',')
+  const competitionKey = selectedCompetitions.join(',')
+
+  // Keep the competition list in sync with the chosen sports so users only see
+  // competitions that can actually match the current sport filter.
+  const competitionOptions = useMemo(() => {
+    const sports = new Set(selectedSports)
+    return [...page.competitions]
+      .filter(competition => sports.size === 0 || sports.has(competition.sport))
+      .sort((a, b) => compareCompetitions(a.name, b.name))
+      .map(competition => ({ value: String(competition.id), label: competition.name }))
+  }, [page.competitions, selectedSports])
+
+  useEffect(() => {
+    localStorage.setItem('signal.sportsCompetitions', JSON.stringify(selectedCompetitions))
+  }, [selectedCompetitions])
+
+  // Drop remembered competitions that are no longer available for the chosen sports.
+  useEffect(() => {
+    if (page.competitions.length === 0) return
+    const allowed = new Set(competitionOptions.map(option => option.value))
+    setSelectedCompetitions(current => {
+      const next = current.filter(value => allowed.has(value))
+      return next.length === current.length ? current : next
+    })
+  }, [competitionOptions, page.competitions.length])
+
   useEffect(() => {
     const controller = new AbortController()
     const timer = window.setTimeout(async () => {
       setLoading(true)
       setError('')
       const params = new URLSearchParams({ date: day, pageSize: '100' })
-      if (competitionId) params.set('competitionId', competitionId)
+      if (competitionKey) params.set('competitionId', competitionKey)
       if (team.trim()) params.set('team', team.trim())
-      if (sport) params.set('sport', sport)
+      if (sportKey) params.set('sport', sportKey)
       if (language) params.set('language', language)
       if (quality) params.set('quality', quality)
       try {
@@ -328,7 +467,7 @@ function SportPage({
       }
     }, team ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [day, competitionId, team, sport, language, quality, headers, reloadVersion])
+  }, [day, competitionKey, team, sportKey, language, quality, headers, reloadVersion])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000)
@@ -336,7 +475,23 @@ function SportPage({
   }, [])
 
   useEffect(() => { setTeam(initialTeam) }, [initialTeam])
-  useEffect(() => { setSport(initialSport) }, [initialSport])
+  useEffect(() => { setSelectedSports(initialSport ? [initialSport] : []) }, [initialSport])
+
+  const toggleSportFilter = (value: string) => {
+    setSelectedSports(current => current.includes(value)
+      ? current.filter(sport => sport !== value)
+      : [...current, value])
+  }
+
+  const clearSportFilter = () => setSelectedSports([])
+
+  const toggleCompetitionFilter = (value: string) => {
+    setSelectedCompetitions(current => current.includes(value)
+      ? current.filter(id => id !== value)
+      : [...current, value])
+  }
+
+  const clearCompetitionFilter = () => setSelectedCompetitions([])
 
   const sync = async () => {
     setSyncing(true)
@@ -367,9 +522,9 @@ function SportPage({
   }
 
   const resetFilters = () => {
-    setCompetitionId('')
+    setSelectedCompetitions([])
     setTeam('')
-    setSport('')
+    setSelectedSports([])
     setLanguage('')
     setQuality('')
   }
@@ -399,7 +554,7 @@ function SportPage({
     })
   }, [page.items, followedSports])
 
-  const filtersActive = Boolean(competitionId || team || sport || language || quality)
+  const filtersActive = Boolean(selectedCompetitions.length > 0 || team || selectedSports.length > 0 || language || quality)
   const today = utcDateKey()
   const broadcastCount = page.items.reduce((count, fixture) => count + fixture.broadcasts.length, 0)
   const isToday = day === today
@@ -410,7 +565,7 @@ function SportPage({
         <div>
           <p className="sport-eyebrow">SPORTS</p>
           <h1>What's on {isToday ? 'today' : dayLabel(day).toLocaleLowerCase()}.</h1>
-          <p className="sport-subtitle">Football, golf and motorsport, matched to your provider EPG so the channels listed are the ones actually showing it.</p>
+          <p className="sport-subtitle">Football, golf, motorsport and more, matched to your provider EPG so the channels listed are the ones actually showing it.</p>
         </div>
         <button type="button" className="sport-sync" onClick={() => void sync()} disabled={syncing}>
           {syncing ? 'Syncing…' : 'Sync fixtures'} <span aria-hidden="true">↻</span>
@@ -435,33 +590,42 @@ function SportPage({
       </div>
 
       <div className="sport-filters" aria-label="Fixture filters">
-        <label>Sport
-          <select value={sport} onChange={event => setSport(event.target.value)}>
-            <option value="">All sports</option>
-            {page.sports.map(value => <option key={value} value={value}>{followedSports.includes(value) ? `★ ${value}` : value}</option>)}
-          </select>
-        </label>
-        <label>Competition
-          <select value={competitionId} onChange={event => setCompetitionId(event.target.value)}>
-            <option value="">All competitions</option>
-            {[...page.competitions].sort((a, b) => compareCompetitions(a.name, b.name)).map(competition => <option key={competition.id} value={competition.id}>{competition.name}</option>)}
-          </select>
-        </label>
-        <label>Team
+        <label className="sport-search">
+          <span className="smart-label">Team</span>
           <input type="search" placeholder="Search a team" value={team} onChange={event => setTeam(event.target.value)} />
         </label>
-        <label>Language
-          <select value={language} onChange={event => setLanguage(event.target.value)}>
-            <option value="">Any language</option>
-            {page.languages.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
-        <label>Quality
-          <select value={quality} onChange={event => setQuality(event.target.value)}>
-            <option value="">Any quality</option>
-            {page.qualities.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
+        <SmartMultiSelect
+          label="Sport"
+          noun="sports"
+          selected={selectedSports}
+          placeholder="All sports"
+          options={page.sports.map(value => ({ value, label: value }))}
+          onToggle={toggleSportFilter}
+          onClear={clearSportFilter}
+        />
+        <SmartMultiSelect
+          label="Competition"
+          noun="competitions"
+          selected={selectedCompetitions}
+          placeholder="All competitions"
+          options={competitionOptions}
+          onToggle={toggleCompetitionFilter}
+          onClear={clearCompetitionFilter}
+        />
+        <SmartSelect
+          label="Language"
+          value={language}
+          placeholder="Any language"
+          options={page.languages.map(value => ({ value, label: value }))}
+          onChange={setLanguage}
+        />
+        <SmartSelect
+          label="Quality"
+          value={quality}
+          placeholder="Any quality"
+          options={page.qualities.map(value => ({ value, label: value }))}
+          onChange={setQuality}
+        />
         <button type="button" className="sport-clear" onClick={resetFilters} disabled={!filtersActive}>Clear</button>
       </div>
 
