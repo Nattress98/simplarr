@@ -76,12 +76,25 @@ const AAC_TARGET: AudioTarget = { codec: 'aac', codecString: 'mp4a.40.2', label:
 const OPUS_TARGET: AudioTarget = { codec: 'opus', codecString: 'opus', label: 'Opus' }
 
 const MAX_BUFFER_AHEAD = 20
-const TRIM_KEEP_BEHIND = 10
+const TRIM_KEEP_BEHIND = 15
+const TRIM_INTERVAL_MS = 10_000
 const STARTUP_TIMEOUT_MS = 25_000
-const FRAGMENT_FLUSH_INTERVAL_MS = 500
 const STATUS_INTERVAL_MS = 2_000
-const STREAM_FETCH_ATTEMPTS = 2
+const STREAM_FETCH_ATTEMPTS = 3
+const FRAGMENT_FLUSH_TICK_MS = 500
+/**
+ * Live conversion briefly runs behind playback (provider jitter, WASM encoder
+ * warm-up). Starting with a cushion avoids the start/stop stutter that makes
+ * the first minute feel choppy.
+ */
+const STARTUP_BUFFER_TARGET = 5
+/** Never make the user wait longer than this for the cushion. */
+const STARTUP_GRACE_MS = 8_000
 const MIN_STARTUP_BUFFER = 1
+/** Flush more eagerly before playback starts so the first frame appears fast. */
+const FRAGMENT_FLUSH_STARTUP_MS = 600
+/** ...then let the muxer keep its natural, keyframe-aligned fragment cadence. */
+const FRAGMENT_FLUSH_PLAYING_MS = 1_500
 
 let codersReady: Promise<void> | undefined
 
@@ -129,11 +142,11 @@ async function fetchLiveStream(url: string, signal: AbortSignal): Promise<Respon
     lastResponse = response
     // Opening the compatibility stream is a second request to the provider.
     // Some providers need a moment to release the slot used by the native
-    // player, so retry transient rejections once before giving up.
+    // player, so retry transient rejections with a growing delay.
     if (attempt + 1 < STREAM_FETCH_ATTEMPTS) {
       await response.body?.cancel().catch(() => undefined)
       if (response.status === 403 || response.status === 409 || response.status === 429 || response.status >= 500) {
-        await sleep(900)
+        await sleep(900 * (attempt + 1))
         continue
       }
     }
@@ -141,6 +154,35 @@ async function fetchLiveStream(url: string, signal: AbortSignal): Promise<Respon
   }
   if (lastResponse?.body) await lastResponse.body.cancel().catch(() => undefined)
   throw new Error(`The provider rejected the compatibility stream${lastResponse ? ` (${lastResponse.status})` : ''}.`)
+}
+
+/**
+ * HEVC has two equivalent codec-string spellings. MPEG-TS demuxers report
+ * `hev1` (parameter sets in-band) while the MP4 muxer writes an `hvc1` sample
+ * entry (parameter sets in `hvcC`). Browsers commonly accept only one of the
+ * two, so test both before declaring the video unsupported.
+ */
+function hevcSpellings(codecString: string): string[] {
+  const match = /^(hvc1|hev1)\./i.exec(codecString)
+  if (!match) return [codecString]
+  const alternate = match[1].toLowerCase() === 'hvc1' ? 'hev1' : 'hvc1'
+  return [codecString, alternate + codecString.slice(match[1].length)]
+}
+
+function supportsVideoInMp4(mediaSource: typeof MediaSource, codecString: string): boolean {
+  return hevcSpellings(codecString)
+    .some((codec) => mediaSource.isTypeSupported(`video/mp4; codecs="${codec}"`))
+}
+
+/**
+ * The muxer always writes `hvc1` for HEVC, so advertise that in the
+ * SourceBuffer MIME type even when the demuxer reported `hev1`. Chrome rejects
+ * `hev1` in MSE outright and would otherwise refuse a stream it can decode.
+ */
+function sourceBufferMimeType(mediaSource: typeof MediaSource, mimeType: string): string {
+  if (!/hev1\./i.test(mimeType)) return mimeType
+  const normalized = mimeType.replace(/hev1\./gi, 'hvc1.')
+  return mediaSource.isTypeSupported(normalized) ? normalized : mimeType
 }
 
 async function chooseAudioTarget(mediaSource: typeof MediaSource): Promise<AudioTarget> {
@@ -220,7 +262,11 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
   let target: AudioTarget | undefined
   let sourceCodec: string | null = options.sourceCodec ?? null
   let bufferedAhead = 0
+  let lastTrimAt = 0
+  let lastChunkAt = 0
+  let lastForcedFlushAt = 0
   let firstDataSettled = false
+  const startupDeadlineAt = performance.now() + STARTUP_GRACE_MS
   let hasSubmittedVideoSample = false
   let hasSubmittedAudioSample = false
 
@@ -256,6 +302,20 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
   const updateBufferedAhead = () => {
     const ranges = video.buffered
     bufferedAhead = ranges.length ? Math.max(0, ranges.end(ranges.length - 1) - video.currentTime) : 0
+  }
+
+  /**
+   * Start playback only once there is enough converted media to survive a
+   * short provider hiccup. If the cushion never fills, begin with what we have
+   * after a grace period instead of leaving the player on a black screen.
+   */
+  const maybeStartPlayback = () => {
+    if (firstDataSettled || stopped) return
+    if (bufferedAhead < MIN_STARTUP_BUFFER) return
+    if (bufferedAhead < STARTUP_BUFFER_TARGET && performance.now() < startupDeadlineAt) return
+    firstDataSettled = true
+    resolveFirstData()
+    void video.play().catch(() => undefined)
   }
 
   const detachVideo = () => {
@@ -374,12 +434,22 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
   const trimBuffer = async (aggressive: boolean) => {
     const buffer = sourceBuffer
     if (!buffer || buffer.updating) return
+    const now = performance.now()
+    if (!aggressive) {
+      if (now - lastTrimAt < TRIM_INTERVAL_MS) return
+      updateBufferedAhead()
+      // Removing media makes MSE churn. Only do it once the forward buffer is
+      // healthy; trimming while the player is close to starving makes stutter
+      // worse.
+      if (bufferedAhead < MAX_BUFFER_AHEAD / 2) return
+    }
     const ranges = video.buffered
     if (!ranges.length) return
     const start = ranges.start(0)
     const keepBehind = aggressive ? 5 : TRIM_KEEP_BEHIND
     if (video.currentTime - start <= keepBehind) return
     const removeEnd = Math.max(start, video.currentTime - keepBehind)
+    lastTrimAt = now
     try {
       await withUpdateEnd(() => buffer.remove(start, removeEnd))
     } catch {
@@ -468,8 +538,9 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
 
     const videoCodecString = await videoTrack.getCodecParameterString()
     if (!videoCodecString) throw new Error('Could not determine the video codec of this stream.')
-    if (!mediaSourceCtor.isTypeSupported(`video/mp4; codecs="${videoCodecString}"`)) {
-      throw new Error(`This browser cannot play the channel's ${videoTrack.codec?.toUpperCase() ?? 'video'} video in MP4.`)
+    if (!supportsVideoInMp4(mediaSourceCtor, videoCodecString)) {
+      const label = videoTrack.codec?.toUpperCase() ?? 'video'
+      throw new Error(`This browser cannot play the channel's ${label} video in MP4 (${videoCodecString}). Try a lower quality of the channel.`)
     }
 
     target = await chooseAudioTarget(mediaSourceCtor)
@@ -496,25 +567,23 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         if (stopped) throw new DOMException('Aborted', 'AbortError')
         if (!sourceBuffer) {
           const mimeType = await output.getMimeType()
-          if (!mediaSourceCtor.isTypeSupported(mimeType)) {
-            throw new Error(`This browser cannot play the converted stream (${mimeType}).`)
+          const bufferMimeType = sourceBufferMimeType(mediaSourceCtor, mimeType)
+          if (!mediaSourceCtor.isTypeSupported(bufferMimeType)) {
+            throw new Error(`This browser cannot play the converted stream (${mimeType}). Try a lower quality of the channel.`)
           }
-          sourceBuffer = mediaSource!.addSourceBuffer(mimeType)
+          sourceBuffer = mediaSource!.addSourceBuffer(bufferMimeType)
           sourceBuffer.mode = 'segments'
         }
         await waitForBufferRoom()
         await trimBuffer(false)
         await appendChunk(chunk.data)
+        lastChunkAt = performance.now()
         updateBufferedAhead()
-        if (!firstDataSettled && bufferedAhead >= MIN_STARTUP_BUFFER) {
-          firstDataSettled = true
-          resolveFirstData()
-          void video.play().catch(() => undefined)
-        }
+        maybeStartPlayback()
       },
     })
     output = new Output({
-      format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 0.25 }),
+      format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 }),
       target: new StreamTarget(writable),
     })
 
@@ -584,6 +653,14 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     )
     fragmentFlushTimer = window.setInterval(() => {
       if (stopped || fragmentFlushInFlight || !hasSubmittedVideoSample || !hasSubmittedAudioSample) return
+      const now = performance.now()
+      const minGap = firstDataSettled ? FRAGMENT_FLUSH_PLAYING_MS : FRAGMENT_FLUSH_STARTUP_MS
+      if (now - lastForcedFlushAt < minGap) return
+      // Never cut a fragment the muxer just produced on its own. Forcing a
+      // flush on every tick created many sub-second fragments that started
+      // mid-GOP, which is what made playback choppy on slower devices.
+      if (now - lastChunkAt < minGap) return
+      lastForcedFlushAt = now
       fragmentFlushInFlight = true
       void Promise.resolve()
         .then(() => forceOutputFragment(output))
@@ -593,7 +670,7 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         .finally(() => {
           fragmentFlushInFlight = false
         })
-    }, FRAGMENT_FLUSH_INTERVAL_MS)
+    }, FRAGMENT_FLUSH_TICK_MS)
 
     // Wait for the first converted chunk, but do not leave the player hanging
     // forever if the provider never sends decodable audio.

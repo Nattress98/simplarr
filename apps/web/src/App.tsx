@@ -847,9 +847,9 @@ function formatCompatMessage(status: AudioCompatStatus): string {
   const ahead = status.bufferedAhead >= 1 ? ` · ${Math.floor(status.bufferedAhead)}s buffered` : ''
   switch (status.phase) {
     case 'preparing':
-      return `Compatibility audio: converting ${source} to ${target} in your browser. The video stream is passed through unchanged.`
+      return `Compatibility audio: converting ${source} to ${target} in your browser. Video is passed through unchanged.`
     case 'buffering':
-      return `Compatibility audio: ${source} → ${target}${ahead}. Waiting for converted media to buffer…`
+      return `Compatibility audio: ${source} → ${target}${ahead}. Building a converted audio buffer…`
     case 'playing':
       return `Compatibility audio: ${source} → ${target}${ahead}. Audio is decoded and re-encoded in your browser; video is unchanged.`
     case 'failed':
@@ -913,6 +913,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     showControls()
   }
   const isLive = !Number.isFinite(duration)
+  const compatActive = compat !== null && compat.phase !== 'failed'
   const showBuffering = loading || buffering || compat?.phase === 'preparing' || compat?.phase === 'buffering'
 
   useEffect(() => {
@@ -936,15 +937,14 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     }
 
     const requestPlayback = (playRequest: Promise<void> | void) => {
-      void Promise.resolve(playRequest).catch(error => {
-        // Autoplay can be blocked without a user gesture; keep the controls
-        // available instead of showing a misleading stream error.
+      void Promise.resolve(playRequest).catch(() => {
+        // Browsers reject play() when autoplay is blocked and sometimes while
+        // the media source is still attaching. The player keeps its own
+        // controls, and the video element's error event reports real failures,
+        // so do not surface a misleading "press play" error here.
         if (!active) return
         setLoading(false)
         setBuffering(false)
-        if (videoElement && !videoElement.paused) return
-        if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return
-        setError(current => current || 'The browser could not start this stream. Select Play to try again.')
       })
     }
 
@@ -1165,10 +1165,14 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
           onVolumeChange={event => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted) }}
           onError={() => { setLoading(false); setBuffering(false); setError(current => current || 'The provider stream could not be played in this browser.') }}
         />
-        {showBuffering && <div className="player-loading" role="status">
+        {showBuffering && <div className={`player-loading${compatActive ? ' compat' : ''}`} role="status">
           <span className="player-loading-spinner" aria-hidden="true" />
-          <span>{compat && compat.phase !== 'failed' ? 'Buffering stream…' : loading ? 'Connecting to provider…' : 'Buffering video…'}</span>
-          {compat && compat.phase !== 'failed' && <small className="player-loading-detail">Browser audio transcoding is in progress</small>}
+          <span>{compat && compat.phase !== 'failed'
+            ? compat.phase === 'preparing' ? 'Preparing audio compatibility…' : 'Buffering converted audio…'
+            : loading ? 'Connecting to provider…' : 'Buffering video…'}</span>
+          {compat && compat.phase !== 'failed' && <small className="player-loading-detail">{compat.phase === 'preparing'
+            ? 'Transcoding the Dolby audio track in your browser; video is untouched.'
+            : 'Building a short buffer of converted audio. This usually takes a few seconds.'}</small>}
         </div>}
         <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
           <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
