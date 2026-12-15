@@ -20,7 +20,9 @@ if (!string.IsNullOrEmpty(databaseDirectory)) Directory.CreateDirectory(database
 builder.Services.AddDbContext<SignalDbContext>(options => options.UseSqlite($"Data Source={databasePath}"));
 var protectionKeysPath = Path.Combine(databaseDirectory ?? builder.Environment.ContentRootPath, Path.GetFileNameWithoutExtension(databasePath) + "-keys");
 Directory.CreateDirectory(protectionKeysPath);
-builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(protectionKeysPath));
+var dataProtection = builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(protectionKeysPath));
+var applicationDiscriminator = builder.Configuration["DataProtection:ApplicationDiscriminator"];
+if (!string.IsNullOrWhiteSpace(applicationDiscriminator)) dataProtection.SetApplicationName(applicationDiscriminator);
 builder.Services.AddHttpClient("providers", client => client.Timeout = TimeSpan.FromSeconds(45))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli })
     .RemoveAllLoggers();
