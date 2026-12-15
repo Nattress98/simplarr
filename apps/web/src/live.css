@@ -124,7 +124,7 @@
 .player-control-button.active { color: #ff8790; }
 .player-control-button svg { width: 20px; height: 20px; }
 .player-seek { flex: 1; height: 4px; accent-color: #ed3445; cursor: pointer; }
-.player-volume { width: 72px; height: 4px; accent-color: #ed3445; cursor: pointer; }
+.player-volume { width: 104px; height: 4px; accent-color: #ed3445; cursor: pointer; }
 .player-time { flex: 0 0 auto; color: #e8e8ea; font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .player-live { flex: 1; color: #ff6572; font-size: .62rem; font-weight: 700; letter-spacing: .08em; text-align: right; }
 .player-loading { position: absolute; top: 50%; left: 50%; z-index: 4; display: flex; min-width: 190px; flex-direction: column; align-items: center; gap: 9px; padding: 14px 18px; border: 1px solid #38383e; border-radius: 8px; color: #ededf0; background: #111114dc; font-size: .85rem; text-align: center; pointer-events: none; transform: translate(-50%, -50%); }

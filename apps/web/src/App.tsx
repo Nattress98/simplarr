@@ -905,11 +905,27 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     else video.pause()
     showControls()
   }
+  const applyVolume = (next: number) => {
+    const video = videoRef.current
+    if (!video) return
+    const level = Math.min(1, Math.max(0, next))
+    video.volume = Math.pow(level, 3)
+    video.muted = level === 0
+    setVolume(level)
+    setMuted(level === 0)
+    showControls()
+  }
   const toggleMute = () => {
     const video = videoRef.current
     if (!video) return
-    video.muted = !video.muted
-    if (!video.muted && video.volume === 0) video.volume = 1
+    if (video.muted) {
+      const level = volume === 0 ? 1 : volume
+      video.volume = Math.pow(level, 3)
+      video.muted = false
+      setVolume(level)
+    } else {
+      video.muted = true
+    }
     showControls()
   }
   const isLive = !Number.isFinite(duration)
@@ -1162,7 +1178,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
           onWaiting={() => setBuffering(true)}
           onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
           onDurationChange={event => setDuration(event.currentTarget.duration)}
-          onVolumeChange={event => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted) }}
+          onVolumeChange={event => setMuted(event.currentTarget.muted)}
           onError={() => { setLoading(false); setBuffering(false); setError(current => current || 'The provider stream could not be played in this browser.') }}
         />
         {showBuffering && <div className={`player-loading${compatActive ? ' compat' : ''}`} role="status">
@@ -1177,7 +1193,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
           <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
           <button type="button" className="player-control-button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeMutedIcon /> : <VolumeIcon />}</button>
-          <input className="player-volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} aria-label="Volume" onChange={event => { const video = videoRef.current; if (!video) return; const next = Number(event.target.value); video.volume = next; video.muted = next === 0 }} />
+          <input className="player-volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`} onChange={event => applyVolume(Number(event.target.value))} />
           <span className="player-time">{formatPlayerTime(currentTime)}</span>
           {isLive
             ? <span className="player-live">LIVE</span>
