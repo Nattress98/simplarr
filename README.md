@@ -17,7 +17,7 @@ Signal is a self-hostable IPTV discovery platform. Its first usable slice connec
 dotnet run --project src/Signal.Api
 ```
 
-The API creates `data/signal.db` on first launch. Set `SIGNAL_DB_PATH` to choose another SQLite file. A sibling `<database-name>-keys` directory stores the Data Protection key ring; keep it with the database so saved provider credentials remain readable after restarts. The `/api/v1/health` endpoint checks the database connection, and `/api/v1/installation` reads the saved installation settings.
+The API creates `data/signal.db` on first launch. Set `SIGNAL_DB_PATH` to choose another SQLite file. A sibling `<database-name>-keys` directory stores the Data Protection key ring; keep it with the database so saved provider credentials remain readable after restarts. If you copy that database out of the container to run locally, set `DataProtection__ApplicationDiscriminator=/app/` (the container's content root) so stored credentials still decrypt. The `/api/v1/health` endpoint checks the database connection, and `/api/v1/installation` reads the saved installation settings.
 
 ## Run the web app
 
