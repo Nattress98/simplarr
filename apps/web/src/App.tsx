@@ -1421,6 +1421,7 @@ function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel
   const [programs, setPrograms] = useState<EpgProgram[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [expanded, setExpanded] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
@@ -1430,6 +1431,11 @@ function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel
       .catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : 'Guide unavailable'); setLoading(false) } })
     return () => controller.abort()
   }, [channel.id, accessToken])
+  // Keep the list compact so the channel picker below stays reachable: show
+  // the current programme plus what follows it until the user asks for more.
+  const nowIndex = programs.findIndex(program => program.isNow)
+  const collapsedLimit = nowIndex === -1 ? 2 : nowIndex + 2
+  const visiblePrograms = expanded ? programs : programs.slice(0, Math.max(2, collapsedLimit))
   return <section className="programme-list" aria-label={`Programmes for ${channel.name}`}>
     <header className="programme-list-heading">
       <h2>Now &amp; Next</h2>
@@ -1438,13 +1444,14 @@ function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel
     {loading && <p className="programme-list-status" role="status">Loading guide…</p>}
     {!loading && error && <p className="programme-list-status">{error}</p>}
     {!loading && !error && programs.length === 0 && <p className="programme-list-status">No guide data from provider.</p>}
-    {!loading && !error && programs.length > 0 && <ol className="programme-list-items">
-      {programs.map(program => <li key={`${program.startUtc}-${program.title}`} className={program.isNow ? 'current' : ''}>
+    {!loading && !error && visiblePrograms.length > 0 && <ol className="programme-list-items">
+      {visiblePrograms.map(program => <li key={`${program.startUtc}-${program.title}`} className={program.isNow ? 'current' : ''}>
         <time dateTime={program.startUtc}>{new Date(program.startUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – {new Date(program.stopUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
-        <div><strong>{program.title}</strong>{program.description && <p>{program.description}</p>}</div>
+        <div><strong>{program.title}</strong>{program.description && <p title={program.description}>{program.description}</p>}</div>
         {program.isNow && <span>ON NOW</span>}
       </li>)}
     </ol>}
+    {!loading && !error && programs.length > 2 && <button type="button" className="programme-list-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? 'Show fewer' : `Show all ${programs.length} programmes`}</button>}
   </section>
 }
 
