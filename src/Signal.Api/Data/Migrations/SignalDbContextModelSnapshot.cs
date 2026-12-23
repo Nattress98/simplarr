@@ -366,6 +366,12 @@ namespace Signal.Api.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("PlayCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("PlayedAtUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ProtectedStreamUrl")
                         .IsRequired()
                         .HasColumnType("TEXT");

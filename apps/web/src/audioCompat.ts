@@ -9,6 +9,9 @@ import {
   ReadableStreamSource,
   StreamTarget,
   UrlSource,
+  AudioSampleSource,
+  EncodedVideoPacketSource,
+  VideoSampleSource,
   canEncodeAudio,
   type StreamTargetChunk,
 } from 'mediabunny'
@@ -79,6 +82,7 @@ const TRIM_INTERVAL_MS = 10_000
 const STARTUP_TIMEOUT_MS = 25_000
 const STATUS_INTERVAL_MS = 2_000
 const STREAM_FETCH_ATTEMPTS = 3
+const FRAGMENT_FLUSH_TICK_MS = 500
 /**
  * Live conversion briefly runs behind playback (provider jitter, WASM encoder
  * warm-up). Starting with a cushion avoids the start/stop stutter that makes
@@ -88,6 +92,8 @@ const STARTUP_BUFFER_TARGET = 5
 /** Never make the user wait longer than this for the cushion. */
 const STARTUP_GRACE_MS = 8_000
 const MIN_STARTUP_BUFFER = 1
+/** Flush more eagerly before playback starts so the first frame appears fast. */
+const FRAGMENT_FLUSH_STARTUP_MS = 600
 
 let codersReady: Promise<void> | undefined
 
@@ -273,6 +279,24 @@ function waitForSourceOpen(mediaSource: MediaSource, signal: AbortSignal): Promi
   })
 }
 
+function forceOutputFragment(output: Output): Promise<void> {
+  if (!('_muxer' in output)) {
+    throw new Error('The MP4 output cannot flush live fragments.')
+  }
+
+  const muxer = output._muxer
+  if (
+    !muxer
+    || typeof muxer !== 'object'
+    || !('forceFragmentFinalization' in muxer)
+    || typeof muxer.forceFragmentFinalization !== 'function'
+  ) {
+    throw new Error('The MP4 output cannot flush live fragments.')
+  }
+
+  return Promise.resolve(muxer.forceFragmentFinalization.call(muxer))
+}
+
 /**
  * Starts the compatibility pipeline and resolves once the first converted
  * media has been buffered. Startup failures reject so the caller can return to
@@ -295,14 +319,20 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
   let sourceBuffer: SourceBuffer | undefined
   let objectUrl = ''
   let statusTimer: number | undefined
+  let fragmentFlushTimer: number | undefined
+  let fragmentFlushInFlight = false
   let target: AudioTarget | undefined
   let sourceCodec: string | null = options.sourceCodec ?? null
   let bufferedAhead = 0
   let appendedChunkCount = 0
   let appendedByteCount = 0
   let lastTrimAt = 0
+  let lastChunkAt = 0
+  let lastForcedFlushAt = 0
   let firstDataSettled = false
   const startupDeadlineAt = performance.now() + STARTUP_GRACE_MS
+  let hasSubmittedVideoSample = false
+  let hasSubmittedAudioSample = false
 
   let resolveFirstData: () => void = () => undefined
   let rejectFirstData: (error: unknown) => void = () => undefined
@@ -372,6 +402,7 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     if (stopped) return
     stopped = true
     window.clearInterval(statusTimer)
+    window.clearInterval(fragmentFlushTimer)
     if (abortListener) {
       options.signal?.removeEventListener('abort', abortListener)
       abortListener = undefined
@@ -625,6 +656,7 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         await appendChunk(chunk.data)
         appendedChunkCount++
         appendedByteCount += chunk.data.byteLength
+        lastChunkAt = performance.now()
         updateBufferedAhead()
         maybeStartPlayback()
       },
@@ -663,6 +695,29 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     if (!conversion.isValid || lostVideo || lostAudio) {
       throw new Error('The browser cannot convert this stream without re-encoding the video.')
     }
+
+    for (const track of conversion.output.tracks) {
+      if (track.source instanceof EncodedVideoPacketSource) {
+        const addPacket = track.source.add.bind(track.source)
+        track.source.add = (packet, meta) => {
+          hasSubmittedVideoSample = true
+          return addPacket(packet, meta)
+        }
+      } else if (track.source instanceof VideoSampleSource) {
+        const addSample = track.source.add.bind(track.source)
+        track.source.add = (sample, encodeOptions) => {
+          hasSubmittedVideoSample = true
+          return addSample(sample, encodeOptions)
+        }
+      } else if (track.source instanceof AudioSampleSource) {
+        const addSample = track.source.add.bind(track.source)
+        track.source.add = (sample) => {
+          hasSubmittedAudioSample = true
+          return addSample(sample)
+        }
+      }
+    }
+
     ;(window as unknown as { __acDebug?: unknown }).__acDebug = { conversion, output, videoTrack, audioTrack }
 
     statusTimer = window.setInterval(() => {
@@ -675,6 +730,7 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
       () => {
         if (stopped) return
         window.clearInterval(statusTimer)
+        window.clearInterval(fragmentFlushTimer)
         if (mediaSource?.readyState === 'open' && sourceBuffer && !sourceBuffer.updating) {
           try { mediaSource.endOfStream() } catch { /* ignore */ }
         }
@@ -685,6 +741,31 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         fail(error)
       },
     )
+    // Force only the first media fragment; later forced boundaries can split
+    // GOPs and cause MSE playback to jitter.
+    fragmentFlushTimer = window.setInterval(() => {
+      if (
+        stopped
+        || appendedChunkCount > 1
+        || fragmentFlushInFlight
+        || !hasSubmittedVideoSample
+        || (!videoOnlyTest && !hasSubmittedAudioSample)
+      ) return
+      const now = performance.now()
+      if (now - lastForcedFlushAt < FRAGMENT_FLUSH_STARTUP_MS) return
+      // Avoid cutting fragments that the muxer has just emitted on its own.
+      if (now - lastChunkAt < FRAGMENT_FLUSH_STARTUP_MS) return
+      lastForcedFlushAt = now
+      fragmentFlushInFlight = true
+      void Promise.resolve()
+        .then(() => forceOutputFragment(output))
+        .catch((error: unknown) => {
+          if (!stopped) fail(error)
+        })
+        .finally(() => {
+          fragmentFlushInFlight = false
+        })
+    }, FRAGMENT_FLUSH_TICK_MS)
 
     // Wait for the first converted chunk, but do not leave the player hanging
     // forever if the provider never sends decodable audio.

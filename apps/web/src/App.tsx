@@ -56,6 +56,20 @@ function updateAppUrl(page: AppPage, channelId: number | null = null) {
   window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
 }
 
+// Pushes a history entry so the browser back/forward buttons can walk the
+// views without reloading. Skips the push when the URL is already current,
+// e.g. clicking the nav link for the page you are on.
+function pushAppState(page: AppPage, channelId: number | null = null) {
+  const url = new URL(window.location.href)
+  if (channelId === null) url.searchParams.delete('channel')
+  else url.searchParams.set('channel', String(channelId))
+  url.hash = `#${page}`
+  const next = `${url.pathname}${url.search}${url.hash}`
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+  if (next === current) return
+  window.history.pushState({ page, channelId }, '', next)
+}
+
 function App() {
   const [installation, setInstallation] = useState<Installation | null>(null)
   const [apiState, setApiState] = useState<ApiState>('loading')
@@ -179,6 +193,32 @@ function App() {
   useEffect(() => { localStorage.setItem('signal.favoriteCategories', JSON.stringify(favoriteCategories)) }, [favoriteCategories])
   useEffect(() => { localStorage.setItem('signal.followedTeams', JSON.stringify(followedTeams)) }, [followedTeams])
   useEffect(() => { localStorage.setItem('signal.followedSports', JSON.stringify(followedSports)) }, [followedSports])
+
+  // Handle browser back/forward navigation
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      // Entries pushed before this build carry no state; fall back to the URL.
+      const state = event.state as { page?: AppPage } | null
+      const page = state?.page ?? initialAppPage()
+      setPlaybackRestoreError('')
+      if (page === 'sports') {
+        setPlayingChannel(null)
+        setAppPage('sports')
+        return
+      }
+      if (page === 'live' || page === 'guide') {
+        // Clearing the channel lets the restore effect below re-fetch
+        // whichever channel the popped URL points at.
+        setPlayingChannel(null)
+        setAppPage(page)
+        return
+      }
+      setPlayingChannel(null)
+      setAppPage('home')
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -324,14 +364,14 @@ function App() {
     setPlayingChannel(null)
     setPlaybackRestoreError('')
     setAppPage('home')
-    updateAppUrl('home')
+    pushAppState('home')
   }
 
   const navigateSports = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     if (authScreen !== 'off' && authScreen !== 'authenticated') {
       setAppPage('home')
-      updateAppUrl('home', selectedChannelId)
+      pushAppState('home', selectedChannelId)
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
@@ -340,24 +380,24 @@ function App() {
     setPlayingChannel(null)
     setPlaybackRestoreError('')
     setAppPage('sports')
-    updateAppUrl('sports')
+    pushAppState('sports')
   }
 
   const navigateLive = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     if (authScreen !== 'off' && authScreen !== 'authenticated') {
       setAppPage('home')
-      updateAppUrl('home', selectedChannelId)
+      pushAppState('home', selectedChannelId)
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
     setAppPage('live')
-    updateAppUrl('live', playingChannel?.id ?? null)
+    pushAppState('live', playingChannel?.id ?? null)
   }
 
   const switchLiveView = (view: 'live' | 'guide') => {
     setAppPage(view)
-    updateAppUrl(view, playingChannel?.id ?? null)
+    pushAppState(view, playingChannel?.id ?? null)
   }
 
   const syncProviders = async () => {
@@ -401,8 +441,9 @@ function App() {
     setPlaybackRestoreError('')
     const page = appPage === 'guide' ? 'guide' : 'live'
     setAppPage(page)
-    updateAppUrl(page, channel.id)
+    pushAppState(page, channel.id)
     window.scrollTo({ top: 0, behavior: 'smooth' })
+    markChannelPlayed(channel)
   }
 
   const playSportsBroadcast = (broadcast: SportsBroadcast) => {
@@ -428,7 +469,7 @@ function App() {
     setChannelCategory(category)
     setChannelPageNumber(1)
     setAppPage('live')
-    updateAppUrl('live', playingChannel?.id ?? null)
+    pushAppState('live', playingChannel?.id ?? null)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -438,7 +479,7 @@ function App() {
     setPlayingChannel(null)
     setPlaybackRestoreError('')
     setAppPage('sports')
-    updateAppUrl('sports')
+    pushAppState('sports')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -460,7 +501,7 @@ function App() {
     setPlayingChannel(null)
     setPlaybackRestoreError('')
     setAppPage('sports')
-    updateAppUrl('sports')
+    pushAppState('sports')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -468,7 +509,7 @@ function App() {
     setChannelSearch(channel.name)
     setChannelPageNumber(1)
     setAppPage('guide')
-    updateAppUrl('guide', playingChannel?.id ?? null)
+    pushAppState('guide', playingChannel?.id ?? null)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -497,6 +538,15 @@ function App() {
     const result = await response.json() as { isFavorite: boolean }
     setChannelPage(current => ({ ...current, items: current.items.map(item => item.id === channel.id ? { ...item, isFavorite: result.isFavorite } : item) }))
     if (channelCategory === '__favorites' && !result.isFavorite) setChannelReloadVersion(version => version + 1)
+  }
+
+  const markChannelPlayed = async (channel: LiveChannel) => {
+    try {
+      await providerRequest(`/api/v1/channels/${channel.id}/played`, {
+        method: 'PUT',
+        body: JSON.stringify({ playedAt: new Date().toISOString() }),
+      })
+    } catch { /* Ignore errors updating watched status */ }
   }
 
   const testProvider = async (event: FormEvent<HTMLFormElement>) => {
@@ -616,7 +666,7 @@ function App() {
             </div>
             <div className="home-bar-actions">
               <button type="button" className="home-bar-primary" onClick={() => openCategory('')}>Live TV</button>
-              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setSportsSport(''); setPlayingChannel(null); setPlaybackRestoreError(''); setAppPage('sports'); updateAppUrl('sports') }}>Sports</button>
+              <button type="button" className="home-bar-ghost" onClick={() => { setSportsTeam(''); setSportsSport(''); setPlayingChannel(null); setPlaybackRestoreError(''); setAppPage('sports'); pushAppState('sports') }}>Sports</button>
               <button type="button" className="home-bar-ghost" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button>
             </div>
           </section>
@@ -701,7 +751,7 @@ function App() {
       </section></>}
       {appPage === 'sports' && <SportPage key={`${sportsTeam}\u0000${sportsSport}`} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
-        {playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage) }} />}
+        {playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage); markChannelPlayed(playingChannel) }} />}
         <div className="live-filters" aria-label="Filter channels">
           <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
           <SmartDropdown label="Category" value={channelCategory} placeholder="All categories" options={[{ value: '__favorites', label: '★ Favourites' }, ...[...channelPage.categories].sort((a, b) => Number(favoriteCategories.includes(b)) - Number(favoriteCategories.includes(a)) || a.localeCompare(b)).map(value => ({ value, label: value }))]} favoriteValues={favoriteCategories} onToggleFavorite={toggleFavoriteCategory} onChange={value => { setChannelCategory(value); setChannelPageNumber(1) }} />
@@ -860,19 +910,55 @@ function formatCompatMessage(status: AudioCompatStatus): string {
 function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const playerRef = useRef<HTMLElement>(null)
+  const volumeRef = useRef<HTMLInputElement>(null)
+  const liveEdgeRef = useRef<(() => number | null) | null>(null)
   const [loading, setLoading] = useState(true)
   const [buffering, setBuffering] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(Number.POSITIVE_INFINITY)
+  const [liveBehind, setLiveBehind] = useState(0)
+  const [fullscreen, setFullscreen] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
   const [compat, setCompat] = useState<{ phase: AudioCompatStatus['phase']; message: string } | null>(null)
-  const [theatre, setTheatre] = useState(false)
-  const [fullscreen, setFullscreen] = useState(false)
-  const [playing, setPlaying] = useState(false)
-  const [duration, setDuration] = useState(0)
-  const [currentTime, setCurrentTime] = useState(0)
-  const [volume, setVolume] = useState(1)
+  const [compatOffered, setCompatOffered] = useState(false)
+  const [transcodeEnabled, setTranscodeEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('signal.playerTranscode')
+      return stored !== null ? JSON.parse(stored) as boolean : true
+    } catch { return true }
+  })
+  const [theatre, setTheatre] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('signal.playerTheatreMode')
+      return stored !== null ? JSON.parse(stored) as boolean : false
+    } catch { return false }
+  })
+  const [volumePreference, setVolumePreference] = useState<number>(() => {
+    try {
+      const stored = localStorage.getItem('signal.playerVolume')
+      return stored !== null ? JSON.parse(stored) as number : 1
+    } catch { return 1 }
+  })
+  const [volume, setVolume] = useState<number>(() => {
+    // Try to restore previous session volume, but start with preference on new channels
+    try {
+      const stored = localStorage.getItem('signal.playerVolume')
+      return stored !== null ? JSON.parse(stored) as number : volumePreference
+    } catch { return volumePreference }
+  })
   const [muted, setMuted] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
+  useEffect(() => {
+    try { localStorage.setItem('signal.playerTheatreMode', JSON.stringify(theatre)) } catch { /* ignore */ }
+  }, [theatre])
+  useEffect(() => {
+    try { localStorage.setItem('signal.playerTranscode', JSON.stringify(transcodeEnabled)) } catch { /* ignore */ }
+  }, [transcodeEnabled])
+  useEffect(() => {
+    try { localStorage.setItem('signal.playerVolume', JSON.stringify(volumePreference)) } catch { /* ignore */ }
+  }, [volumePreference])
   const hideTimerRef = useRef<number | undefined>(undefined)
   const showControls = () => {
     setControlsVisible(true)
@@ -914,6 +1000,8 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     setVolume(level)
     setMuted(level === 0)
     showControls()
+    // Save preference when user makes a deliberate change (not on slider drag)
+    setVolumePreference(level)
   }
   const toggleMute = () => {
     const video = videoRef.current
@@ -928,6 +1016,26 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     }
     showControls()
   }
+  // Scrolling over the volume bar raises or lowers the volume instead of
+  // scrolling the page, matching the behaviour of most TV-style players.
+  useEffect(() => {
+    const element = volumeRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      applyVolume((muted ? 0 : volume) + (event.deltaY < 0 ? 0.05 : -0.05))
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [muted, volume])
+  const jumpToLiveEdge = () => {
+    const video = videoRef.current
+    const edge = liveEdgeRef.current?.() ?? null
+    if (!video || edge === null) return
+    video.currentTime = edge
+    setLiveBehind(0)
+    showControls()
+  }
   const isLive = !Number.isFinite(duration)
   const compatActive = compat !== null && compat.phase !== 'failed'
   const showBuffering = loading || buffering || compat?.phase === 'preparing' || compat?.phase === 'buffering'
@@ -939,6 +1047,16 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     let hls: import('hls.js').default | undefined
     let transportStream: ReturnType<typeof import('mpegts.js').default.createPlayer> | undefined
     let compatSession: AudioCompatSession | undefined
+    // A toggle restarts this effect, so clear any previous conversion state.
+    setCompat(null)
+    setCompatOffered(false)
+    setLiveBehind(0)
+    const bufferedEnd = () => {
+      const buffered = videoElement?.buffered
+      if (!videoElement || !buffered || buffered.length === 0) return null
+      return buffered.end(buffered.length - 1)
+    }
+    liveEdgeRef.current = bufferedEnd
     // Only ever try the compatibility layer once per channel load. A failed
     // conversion falls back to native playback without offering the layer
     // again, so a persistent problem cannot cause a switch loop.
@@ -1050,7 +1168,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     async function startNative(source: ResolvedStream, allowCompat: boolean) {
       const video = videoElement
       if (!active || !video) return
-      const compatPossible = allowCompat && audioCompatEnabled() && canUseAudioCompat()
+      const compatPossible = allowCompat && transcodeEnabled && audioCompatEnabled() && canUseAudioCompat()
 
       if (source.isHls) {
         const { default: Hls } = await import('hls.js')
@@ -1058,6 +1176,8 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         if (Hls.isSupported()) {
           const player = new Hls(HLS_PLAYER_CONFIG)
           hls = player
+          // hls.js knows the true live edge; prefer it over the buffered end.
+          liveEdgeRef.current = () => player.liveSyncPosition ?? bufferedEnd()
           player.on(Hls.Events.ERROR, (_event, data) => {
             if (data.fatal && active && !switchingToCompat) {
               const message = data.type === Hls.ErrorTypes.NETWORK_ERROR
@@ -1076,7 +1196,9 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
               ...player.levels.map(level => level.audioCodec),
               ...player.audioTracks.map(track => track.audioCodec),
             ]
-            if (compatPossible && audioCodecs.some(codec => isCompatAudioCodec(codec) && unsupportedAudioMessage(codec))) {
+            const needsCompat = audioCodecs.some(codec => isCompatAudioCodec(codec) && Boolean(unsupportedAudioMessage(codec)))
+            if (needsCompat) setCompatOffered(true)
+            if (compatPossible && needsCompat) {
               const sourceCodec = audioCodecs.find(codec => isCompatAudioCodec(codec)) ?? null
               window.setTimeout(() => { void switchToCompat(source, sourceCodec) }, 0)
               return
@@ -1109,7 +1231,9 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         transportStream = player
         player.on(mpegts.Events.MEDIA_INFO, (info: { audioCodec?: string }) => {
           if (!active) return
-          if (compatPossible && isCompatAudioCodec(info.audioCodec) && unsupportedAudioMessage(info.audioCodec)) {
+          const needsCompat = isCompatAudioCodec(info.audioCodec) && Boolean(unsupportedAudioMessage(info.audioCodec))
+          if (needsCompat) setCompatOffered(true)
+          if (compatPossible && needsCompat) {
             window.setTimeout(() => { void switchToCompat(source, info.audioCodec ?? null) }, 0)
             return
           }
@@ -1160,6 +1284,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     return () => {
       active = false
       controller.abort()
+      liveEdgeRef.current = null
       stopNative()
       compatSession?.stop()
       if (videoElement) {
@@ -1168,7 +1293,9 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         videoElement.load()
       }
     }
-  }, [channel.id, accessToken])
+    // Toggling the conversion restarts playback so the new setting applies
+    // without reloading the page.
+  }, [channel.id, accessToken, transcodeEnabled])
 
   return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''}`} aria-labelledby="player-title">
       <div className="player-screen" onMouseMove={showControls} onMouseLeave={() => { if (playing) setControlsVisible(false) }}>
@@ -1182,7 +1309,12 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
           onPlaying={() => { setLoading(false); setBuffering(false); setError('') }}
           onPause={() => { setPlaying(false); setBuffering(false) }}
           onWaiting={() => setBuffering(true)}
-          onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
+          onTimeUpdate={event => {
+            const video = event.currentTarget
+            setCurrentTime(video.currentTime)
+            const edge = liveEdgeRef.current?.() ?? null
+            setLiveBehind(edge !== null ? Math.max(0, edge - video.currentTime) : 0)
+          }}
           onDurationChange={event => setDuration(event.currentTarget.duration)}
           onVolumeChange={event => setMuted(event.currentTarget.muted)}
           onError={() => { setLoading(false); setBuffering(false); setError(current => current || 'The provider stream could not be played in this browser.') }}
@@ -1199,12 +1331,15 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
           <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
           <button type="button" className="player-control-button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeMutedIcon /> : <VolumeIcon />}</button>
-          <input className="player-volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`} onChange={event => applyVolume(Number(event.target.value))} />
+          <input ref={volumeRef} className="player-volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`} onChange={event => applyVolume(Number(event.target.value))} />
           <span className="player-time">{formatPlayerTime(currentTime)}</span>
           {isLive
-            ? <span className="player-live">LIVE</span>
+            ? liveBehind >= 5
+              ? <button type="button" className="player-live-behind" onClick={jumpToLiveEdge} title={`${formatPlayerTime(liveBehind)} behind the live edge — click to catch up`}>LIVE · {formatPlayerTime(liveBehind)} behind</button>
+              : <span className="player-live">LIVE</span>
             : <input className="player-seek" type="range" min="0" max={duration} step="0.5" value={Math.min(currentTime, duration)} aria-label="Seek" onChange={event => { const video = videoRef.current; if (video) video.currentTime = Number(event.target.value) }} />}
           <button type="button" className={`player-control-button ${theatre ? 'active' : ''}`} aria-pressed={theatre} aria-label="Theatre mode" title="Theatre mode" onClick={() => setTheatre(value => !value)}><TheatreIcon /></button>
+          {compatOffered && <button type="button" className={`player-control-button ${transcodeEnabled ? 'active' : ''}`} aria-pressed={transcodeEnabled} aria-label={transcodeEnabled ? 'Turn off audio conversion' : 'Turn on audio conversion'} title={transcodeEnabled ? 'Audio conversion on — click to play without converting' : 'Audio conversion off — click to convert the audio in your browser'} onClick={() => setTranscodeEnabled(value => !value)}><TranscodeIcon /></button>}
           <button type="button" className="player-control-button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}</button>
         </div>
       </div>
@@ -1242,6 +1377,10 @@ function VolumeMutedIcon() {
 
 function TheatreIcon() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M8 5v14M16 5v14" /></svg>
+}
+
+function TranscodeIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3" /></svg>
 }
 
 function FullscreenIcon() {

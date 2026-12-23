@@ -108,6 +108,7 @@ function HomeDashboard({
   onPlay, onOpenCategory, onOpenTeam, onOpenSport, onToggleFollow, onToggleSport, onSync,
 }: HomeDashboardProps) {
   const [channels, setChannels] = useState<HomeChannel[]>([])
+  const [recentlyWatched, setRecentlyWatched] = useState<HomeChannel[]>([])
   const [categoryChannels, setCategoryChannels] = useState<Record<string, HomeChannel[]>>({})
   const [programmes, setProgrammes] = useState<Record<number, EpgProgram[]>>({})
   const [teamFixtures, setTeamFixtures] = useState<Record<number, HomeFixture | null>>({})
@@ -115,6 +116,7 @@ function HomeDashboard({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
+  const [recentlyWatchedError, setRecentlyWatchedError] = useState('')
 
   const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
   const teamKey = followedTeams.map(team => team.id).join(',')
@@ -220,6 +222,36 @@ function HomeDashboard({
     })).then(entries => { if (active) setSportEvents(Object.fromEntries(entries)) })
     return () => { active = false; controller.abort() }
   }, [sportKey, headers])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const loadRecentlyWatched = async () => {
+      try {
+        const response = await fetch('/api/v1/channels/recent/watched', { headers, signal: controller.signal })
+        if (!response.ok) throw new Error('Could not load recently watched channels.')
+        const data = await response.json() as HomeChannel[]
+        const channels = data.slice(0, 6)
+        if (active) setRecentlyWatched(channels)
+        const epgEntries = await Promise.all(channels.map(async channel => {
+          try {
+            const guide = await fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal })
+            if (!guide.ok) return [channel.id, [] as EpgProgram[]] as const
+            return [channel.id, await guide.json() as EpgProgram[]] as const
+          } catch {
+            return [channel.id, [] as EpgProgram[]] as const
+          }
+        }))
+        if (active) setProgrammes(current => ({ ...current, ...Object.fromEntries(epgEntries) }))
+      } catch (caught) {
+        if (active && !controller.signal.aborted) {
+          setRecentlyWatchedError(caught instanceof Error ? caught.message : 'Could not load recently watched channels.')
+        }
+      }
+    }
+    void loadRecentlyWatched()
+    return () => { active = false; controller.abort() }
+  }, [headers])
 
   return <section className="home-dash" aria-label="Your favourites">
     <section className="dash-categories-section" aria-label="Favourite categories">
@@ -333,6 +365,27 @@ function HomeDashboard({
         })}</ul>
       </article>}
     </div>
+
+    {recentlyWatched.length > 0 && <article className="dash-card dash-recently-watched">
+      <header className="dash-head">
+        <div><p className="dash-eyebrow">RECENTLY WATCHED</p><h2>Pick up where you left off</h2></div>
+      </header>
+      {recentlyWatchedError && <p className="dash-error" role="alert">{recentlyWatchedError}</p>}
+      <ul className="dash-channel-list">
+        {recentlyWatched.map(channel => {
+          const { current, next } = nowNext(programmes[channel.id] ?? [], now)
+          return <li className="dash-channel" key={channel.id}>
+            <Logo url={channel.logoUrl} name={channel.name} className="dash-channel-logo" />
+            <div className="dash-channel-body">
+              <strong>{channel.name}</strong>
+              <span className={`dash-now ${current ? '' : 'is-muted'}`}>{current ? current.title : 'No guide data'}</span>
+              {next && <span className="dash-next">Next {formatTime(next.startUtc)} · {next.title}</span>}
+            </div>
+            <button type="button" className="dash-play" onClick={() => onPlay(channel)} aria-label={`Play ${channel.name}`} title={`Play ${channel.name}`}>▶</button>
+          </li>
+        })}
+      </ul>
+    </article>}
   </section>
 }
 

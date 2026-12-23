@@ -128,6 +128,33 @@ public sealed class ProviderFlowTests
     }
 
     [Fact]
+    public async Task PlayedEndpointCountsViewsAndRecentWatchedListsWatchedChannels()
+    {
+        await using var factory = new ProviderApiFactory();
+        using var client = factory.CreateClient();
+        var saved = await client.PostAsJsonAsync("/api/v1/providers", new
+        {
+            name = "News source", type = "m3u", url = "https://provider.test/playlist", username = (string?)null, password = (string?)null
+        });
+        var providerId = (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        await client.PostAsync($"/api/v1/providers/{providerId}/sync", null);
+        var page = await client.GetFromJsonAsync<JsonElement>("/api/v1/channels");
+        var channelId = page.GetProperty("items")[0].GetProperty("id").GetInt32();
+
+        var first = await client.PutAsJsonAsync($"/api/v1/channels/{channelId}/played", new { playedAt = "2026-12-23T20:00:00Z" });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(1, (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("playCount").GetInt32());
+        await client.PutAsJsonAsync($"/api/v1/channels/{channelId}/played", new { playedAt = "2026-12-23T21:00:00Z" });
+        var second = await client.PutAsJsonAsync($"/api/v1/channels/{channelId}/played", new { playedAt = "2026-12-23T22:00:00Z" });
+        Assert.Equal(3, (await second.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("playCount").GetInt32());
+
+        var recent = await client.GetFromJsonAsync<JsonElement[]>("/api/v1/channels/recent/watched");
+        var watched = Assert.Single(recent!);
+        Assert.Equal("News HD", watched.GetProperty("name").GetString());
+        Assert.Equal(3, watched.GetProperty("playCount").GetInt32());
+    }
+
+    [Fact]
     public async Task RequiresAuthenticationAndAdministratorRoleWhenAuthenticationIsEnabled()
     {
         await using var factory = new ProviderApiFactory(authenticationEnabled: true);

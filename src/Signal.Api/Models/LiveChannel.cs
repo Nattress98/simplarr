@@ -21,12 +21,14 @@ public sealed class LiveChannel
     public bool IsAvailable { get; set; }
     public bool IsFavorite { get; set; }
     public DateTime LastSeenAtUtc { get; set; }
+    public DateTime PlayedAtUtc { get; set; }
+    public int PlayCount { get; set; }
 }
 
 public sealed record LiveChannelSummary(
     int Id, int ProviderId, string ProviderName, string Name, string OriginalName,
     string? LogoUrl, string? Category, string? Language, string? Country,
-    string? ChannelNumber, string? Quality, string? EpgChannelId, bool IsFavorite, DateTime LastSeenAtUtc);
+    string? ChannelNumber, string? Quality, string? EpgChannelId, bool IsFavorite, DateTime LastSeenAtUtc, DateTime PlayedAtUtc, int PlayCount);
 
 public sealed record LiveChannelPage(
     IReadOnlyList<LiveChannelSummary> Items, int TotalCount, int Page, int PageSize,

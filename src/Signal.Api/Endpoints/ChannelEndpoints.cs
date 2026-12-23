@@ -54,7 +54,7 @@ public static class ChannelEndpoints
                 .Select(channel => new LiveChannelSummary(
                     channel.Id, channel.ProviderId, channel.Provider.Name, channel.Name, channel.OriginalName,
                     channel.LogoUrl, channel.Category, channel.Language, channel.Country,
-                    channel.ChannelNumber, channel.Quality, channel.EpgChannelId, channel.IsFavorite, channel.LastSeenAtUtc))
+                    channel.ChannelNumber, channel.Quality, channel.EpgChannelId, channel.IsFavorite, channel.LastSeenAtUtc, channel.PlayedAtUtc, channel.PlayCount))
                 .ToListAsync(cancellationToken);
             return Results.Ok(new LiveChannelPage(items, totalCount, pageNumber, limit,
                 facets?.Categories ?? [], facets?.Languages ?? [], facets?.Qualities ?? []));
@@ -66,7 +66,7 @@ public static class ChannelEndpoints
                 .Select(item => new LiveChannelSummary(
                     item.Id, item.ProviderId, item.Provider.Name, item.Name, item.OriginalName,
                     item.LogoUrl, item.Category, item.Language, item.Country,
-                    item.ChannelNumber, item.Quality, item.EpgChannelId, item.IsFavorite, item.LastSeenAtUtc))
+                    item.ChannelNumber, item.Quality, item.EpgChannelId, item.IsFavorite, item.LastSeenAtUtc, item.PlayedAtUtc, item.PlayCount))
                 .SingleOrDefaultAsync(cancellationToken);
             return channel is null ? Results.NotFound() : Results.Ok(channel);
         });
@@ -79,6 +79,35 @@ public static class ChannelEndpoints
             channel.IsFavorite = request.IsFavorite;
             await db.SaveChangesAsync(cancellationToken);
             return Results.Ok(new { channel.Id, channel.IsFavorite });
+        });
+
+        group.MapGet("/recent/watched", async (SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            const int maxChannels = 8;
+            // Frequently watched channels come first; the most recently seen
+            // breaks ties so never-played channels still fill the row.
+            var recentlyWatched = await db.Channels
+                .Where(channel => channel.IsAvailable)
+                .OrderByDescending(channel => channel.PlayCount)
+                .ThenByDescending(channel => channel.LastSeenAtUtc)
+                .Take(maxChannels)
+                .Select(channel => new LiveChannelSummary(
+                    channel.Id, channel.ProviderId, channel.Provider.Name, channel.Name, channel.OriginalName,
+                    channel.LogoUrl, channel.Category, channel.Language, channel.Country,
+                    channel.ChannelNumber, channel.Quality, channel.EpgChannelId, channel.IsFavorite, channel.LastSeenAtUtc, channel.PlayedAtUtc, channel.PlayCount))
+                .ToListAsync(cancellationToken);
+            return Results.Ok(recentlyWatched);
+        });
+
+        group.MapPut("/{id:int}/played", async (int id, PlayedChannelRequest _, SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var channel = await db.Channels.SingleOrDefaultAsync(item => item.Id == id && item.IsAvailable, cancellationToken);
+            if (channel is null) return Results.NotFound();
+            channel.LastSeenAtUtc = DateTime.UtcNow;
+            channel.PlayedAtUtc = DateTime.UtcNow;
+            channel.PlayCount++;
+            await db.SaveChangesAsync(cancellationToken);
+            return Results.Ok(new { channel.Id, channel.LastSeenAtUtc, channel.PlayCount });
         });
 
         group.MapGet("/{id:int}/epg", async (
@@ -160,4 +189,5 @@ public static class ChannelEndpoints
 
     private sealed record ChannelFacets(IReadOnlyList<string> Categories, IReadOnlyList<string> Languages, IReadOnlyList<string> Qualities);
     public sealed record FavoriteChannelRequest(bool IsFavorite);
+    public sealed record PlayedChannelRequest(string PlayedAt);
 }
