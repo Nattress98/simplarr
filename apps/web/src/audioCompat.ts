@@ -1,4 +1,5 @@
 import {
+  AudioSample,
   Conversion,
   HLS_FORMATS,
   Input,
@@ -8,9 +9,6 @@ import {
   ReadableStreamSource,
   StreamTarget,
   UrlSource,
-  AudioSampleSource,
-  EncodedVideoPacketSource,
-  VideoSampleSource,
   canEncodeAudio,
   type StreamTargetChunk,
 } from 'mediabunny'
@@ -81,7 +79,6 @@ const TRIM_INTERVAL_MS = 10_000
 const STARTUP_TIMEOUT_MS = 25_000
 const STATUS_INTERVAL_MS = 2_000
 const STREAM_FETCH_ATTEMPTS = 3
-const FRAGMENT_FLUSH_TICK_MS = 500
 /**
  * Live conversion briefly runs behind playback (provider jitter, WASM encoder
  * warm-up). Starting with a cushion avoids the start/stop stutter that makes
@@ -91,10 +88,6 @@ const STARTUP_BUFFER_TARGET = 5
 /** Never make the user wait longer than this for the cushion. */
 const STARTUP_GRACE_MS = 8_000
 const MIN_STARTUP_BUFFER = 1
-/** Flush more eagerly before playback starts so the first frame appears fast. */
-const FRAGMENT_FLUSH_STARTUP_MS = 600
-/** ...then let the muxer keep its natural, keyframe-aligned fragment cadence. */
-const FRAGMENT_FLUSH_PLAYING_MS = 1_500
 
 let codersReady: Promise<void> | undefined
 
@@ -194,7 +187,70 @@ async function chooseAudioTarget(mediaSource: typeof MediaSource): Promise<Audio
       return target
     }
   }
-  throw new Error('This browser has no AAC or Opus encoder available for the compatibility audio track.')
+  throw new Error('This browser does not support AAC or Opus audio in Media Source Extensions.')
+}
+
+/**
+ * Downmixes decoded AC-3/E-AC-3 audio to stereo without going through
+ * Mediabunny's built-in resampler.
+ *
+ * That resampler only emits a sample once its five-second internal buffer
+ * fills. While audio packets are batched into five-second waves, the
+ * conversion's track synchronizer pauses the video copy pump as well, so live
+ * playback receives multi-second bursts followed by underruns. Handling the
+ * channel mix per decoded frame keeps both tracks flowing continuously.
+ */
+function downmixToStereo(sample: AudioSample): AudioSample {
+  const channels = sample.numberOfChannels
+  if (channels === 2) return sample
+
+  const frames = sample.numberOfFrames
+  const input = new Float32Array(frames * channels)
+  sample.copyTo(input, { format: 'f32', planeIndex: 0 })
+  const output = new Float32Array(frames * 2)
+  const centerGain = Math.SQRT1_2
+
+  for (let frame = 0; frame < frames; frame++) {
+    const base = frame * channels
+    let left = 0
+    let right = 0
+
+    if (channels === 1) {
+      left = input[base]
+      right = left
+    } else if (channels === 3) {
+      // Front left, front right, front center.
+      const center = centerGain * input[base + 2]
+      left = input[base] + center
+      right = input[base + 1] + center
+    } else if (channels === 4) {
+      // Quad: front left/right, surround left/right.
+      left = 0.5 * (input[base] + input[base + 2])
+      right = 0.5 * (input[base + 1] + input[base + 3])
+    } else if (channels === 5) {
+      // 5.0: front left/right, front center, surround left/right.
+      const center = centerGain * input[base + 2]
+      left = input[base] + center + centerGain * input[base + 3]
+      right = input[base + 1] + center + centerGain * input[base + 4]
+    } else {
+      // 5.1 (and wider): FL, FR, FC, LFE, SL, SR. Leave LFE out of the stereo
+      // mix, matching Mediabunny's 5.1 -> stereo matrix.
+      const center = centerGain * input[base + 2]
+      left = input[base] + center + centerGain * input[base + 4]
+      right = input[base + 1] + center + centerGain * input[base + 5]
+    }
+
+    output[frame * 2] = left
+    output[frame * 2 + 1] = right
+  }
+
+  return new AudioSample({
+    format: 'f32',
+    sampleRate: sample.sampleRate,
+    numberOfChannels: 2,
+    timestamp: sample.timestamp,
+    data: output,
+  })
 }
 
 function waitForSourceOpen(mediaSource: MediaSource, signal: AbortSignal): Promise<void> {
@@ -215,24 +271,6 @@ function waitForSourceOpen(mediaSource: MediaSource, signal: AbortSignal): Promi
     mediaSource.addEventListener('sourceopen', onOpen, { once: true })
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-function forceOutputFragment(output: Output): Promise<void> {
-  if (!('_muxer' in output)) {
-    throw new Error('The MP4 output cannot flush live fragments.')
-  }
-
-  const muxer = output._muxer
-  if (
-    !muxer
-    || typeof muxer !== 'object'
-    || !('forceFragmentFinalization' in muxer)
-    || typeof muxer.forceFragmentFinalization !== 'function'
-  ) {
-    throw new Error('The MP4 output cannot flush live fragments.')
-  }
-
-  return Promise.resolve(muxer.forceFragmentFinalization.call(muxer))
 }
 
 /**
@@ -257,18 +295,14 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
   let sourceBuffer: SourceBuffer | undefined
   let objectUrl = ''
   let statusTimer: number | undefined
-  let fragmentFlushTimer: number | undefined
-  let fragmentFlushInFlight = false
   let target: AudioTarget | undefined
   let sourceCodec: string | null = options.sourceCodec ?? null
   let bufferedAhead = 0
+  let appendedChunkCount = 0
+  let appendedByteCount = 0
   let lastTrimAt = 0
-  let lastChunkAt = 0
-  let lastForcedFlushAt = 0
   let firstDataSettled = false
   const startupDeadlineAt = performance.now() + STARTUP_GRACE_MS
-  let hasSubmittedVideoSample = false
-  let hasSubmittedAudioSample = false
 
   let resolveFirstData: () => void = () => undefined
   let rejectFirstData: (error: unknown) => void = () => undefined
@@ -338,7 +372,6 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     if (stopped) return
     stopped = true
     window.clearInterval(statusTimer)
-    window.clearInterval(fragmentFlushTimer)
     if (abortListener) {
       options.signal?.removeEventListener('abort', abortListener)
       abortListener = undefined
@@ -535,6 +568,10 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     if (!isCompatAudioCodec(sourceCodec)) {
       throw new Error(`The stream reports ${audioCodecLabel(sourceCodec)} audio, which does not need conversion.`)
     }
+    const sourceSampleRate = await audioTrack.getSampleRate()
+    if (!Number.isInteger(sourceSampleRate) || sourceSampleRate <= 0) {
+      throw new Error('Could not determine the sample rate of the audio track.')
+    }
 
     const videoCodecString = await videoTrack.getCodecParameterString()
     if (!videoCodecString) throw new Error('Could not determine the video codec of this stream.')
@@ -544,6 +581,20 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     }
 
     target = await chooseAudioTarget(mediaSourceCtor)
+    const videoOnlyTest = new URLSearchParams(window.location.search).has('videoonly')
+    // The first chunk (ftyp) is written as soon as the output starts, before
+    // the muxer knows both codec strings. Build the MIME type from the values
+    // we already validated so the SourceBuffer can be created without waiting
+    // on the muxer (which would deadlock the startup flush).
+    const outputMimeType = sourceBufferMimeType(
+      mediaSourceCtor,
+      videoOnlyTest
+        ? `video/mp4; codecs="${videoCodecString}"`
+        : `video/mp4; codecs="${videoCodecString}, ${target.codecString}"`,
+    )
+    if (!mediaSourceCtor.isTypeSupported(outputMimeType)) {
+      throw new Error(`This browser cannot play the converted stream (${outputMimeType}). Try a lower quality of the channel.`)
+    }
 
     mediaSource = new mediaSourceCtor()
     if (mediaSourceCtor === (window as unknown as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource) {
@@ -566,23 +617,21 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
       write: async (chunk) => {
         if (stopped) throw new DOMException('Aborted', 'AbortError')
         if (!sourceBuffer) {
-          const mimeType = await output.getMimeType()
-          const bufferMimeType = sourceBufferMimeType(mediaSourceCtor, mimeType)
-          if (!mediaSourceCtor.isTypeSupported(bufferMimeType)) {
-            throw new Error(`This browser cannot play the converted stream (${mimeType}). Try a lower quality of the channel.`)
-          }
-          sourceBuffer = mediaSource!.addSourceBuffer(bufferMimeType)
+          sourceBuffer = mediaSource!.addSourceBuffer(outputMimeType)
           sourceBuffer.mode = 'segments'
         }
         await waitForBufferRoom()
         await trimBuffer(false)
         await appendChunk(chunk.data)
-        lastChunkAt = performance.now()
+        appendedChunkCount++
+        appendedByteCount += chunk.data.byteLength
         updateBufferedAhead()
         maybeStartPlayback()
       },
     })
     output = new Output({
+      // Let the muxer split at video keyframes. Mid-GOP fragments can make
+      // Firefox discard decoded frames until the next random-access point.
       format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 }),
       target: new StreamTarget(writable),
     })
@@ -594,7 +643,14 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
       showWarnings: false,
       video: (track) => track === videoTrack ? {} : { discard: true },
       audio: (track) => track === audioTrack
-        ? { codec: target!.codec, numberOfChannels: 2, sampleRate: 48_000 }
+        ? videoOnlyTest
+          ? { discard: true }
+          : {
+              codec: target!.codec,
+              process: downmixToStereo,
+              processedNumberOfChannels: 2,
+              processedSampleRate: sourceSampleRate,
+            }
         : { discard: true },
     })
 
@@ -607,28 +663,7 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     if (!conversion.isValid || lostVideo || lostAudio) {
       throw new Error('The browser cannot convert this stream without re-encoding the video.')
     }
-
-    for (const track of conversion.output.tracks) {
-      if (track.source instanceof EncodedVideoPacketSource) {
-        const addPacket = track.source.add.bind(track.source)
-        track.source.add = (packet, meta) => {
-          hasSubmittedVideoSample = true
-          return addPacket(packet, meta)
-        }
-      } else if (track.source instanceof VideoSampleSource) {
-        const addSample = track.source.add.bind(track.source)
-        track.source.add = (sample, encodeOptions) => {
-          hasSubmittedVideoSample = true
-          return addSample(sample, encodeOptions)
-        }
-      } else if (track.source instanceof AudioSampleSource) {
-        const addSample = track.source.add.bind(track.source)
-        track.source.add = (sample) => {
-          hasSubmittedAudioSample = true
-          return addSample(sample)
-        }
-      }
-    }
+    ;(window as unknown as { __acDebug?: unknown }).__acDebug = { conversion, output, videoTrack, audioTrack }
 
     statusTimer = window.setInterval(() => {
       if (stopped) return
@@ -640,7 +675,6 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
       () => {
         if (stopped) return
         window.clearInterval(statusTimer)
-        window.clearInterval(fragmentFlushTimer)
         if (mediaSource?.readyState === 'open' && sourceBuffer && !sourceBuffer.updating) {
           try { mediaSource.endOfStream() } catch { /* ignore */ }
         }
@@ -651,35 +685,23 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         fail(error)
       },
     )
-    fragmentFlushTimer = window.setInterval(() => {
-      if (stopped || fragmentFlushInFlight || !hasSubmittedVideoSample || !hasSubmittedAudioSample) return
-      const now = performance.now()
-      const minGap = firstDataSettled ? FRAGMENT_FLUSH_PLAYING_MS : FRAGMENT_FLUSH_STARTUP_MS
-      if (now - lastForcedFlushAt < minGap) return
-      // Never cut a fragment the muxer just produced on its own. Forcing a
-      // flush on every tick created many sub-second fragments that started
-      // mid-GOP, which is what made playback choppy on slower devices.
-      if (now - lastChunkAt < minGap) return
-      lastForcedFlushAt = now
-      fragmentFlushInFlight = true
-      void Promise.resolve()
-        .then(() => forceOutputFragment(output))
-        .catch((error: unknown) => {
-          if (!stopped) fail(error)
-        })
-        .finally(() => {
-          fragmentFlushInFlight = false
-        })
-    }, FRAGMENT_FLUSH_TICK_MS)
 
     // Wait for the first converted chunk, but do not leave the player hanging
     // forever if the provider never sends decodable audio.
     let timeout: number | undefined
     const timedOut = new Promise<never>((_resolve, reject) => {
-      timeout = window.setTimeout(
-        () => reject(new Error('Timed out waiting for the converted stream to buffer.')),
-        STARTUP_TIMEOUT_MS,
-      )
+      timeout = window.setTimeout(() => {
+        updateBufferedAhead()
+        const sourceBufferState = sourceBuffer
+          ? sourceBuffer.updating ? 'updating' : 'idle'
+          : 'missing'
+        reject(new Error(
+          `Timed out waiting for the converted stream to buffer (${appendedChunkCount} MSE chunks, `
+          + `${Math.round(appendedByteCount / 1024)} KiB appended; ${bufferedAhead.toFixed(2)}s buffered; `
+          + `video readyState ${video.readyState}; MediaSource ${mediaSource?.readyState ?? 'missing'}; `
+          + `SourceBuffer ${sourceBufferState}).`,
+        ))
+      }, STARTUP_TIMEOUT_MS)
     })
     try {
       await Promise.race([firstData, timedOut])

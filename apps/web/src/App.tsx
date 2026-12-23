@@ -1098,7 +1098,13 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
       } else if (source.isTransportStream) {
         const { default: mpegts } = await import('mpegts.js')
         if (!active) return
-        if (!mpegts.isSupported()) throw new Error('This browser cannot play MPEG-TS streams.')
+        if (!mpegts.isSupported()) {
+          if (compatPossible) {
+            await switchToCompat(source, null)
+            return
+          }
+          throw new Error('This browser cannot play MPEG-TS streams.')
+        }
         const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source.url }, MPEGTS_PLAYER_CONFIG)
         transportStream = player
         player.on(mpegts.Events.MEDIA_INFO, (info: { audioCodec?: string }) => {
