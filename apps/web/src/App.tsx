@@ -948,7 +948,12 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
       return stored !== null ? JSON.parse(stored) as number : volumePreference
     } catch { return volumePreference }
   })
-  const [muted, setMuted] = useState(false)
+  const [muted, setMuted] = useState(() => {
+    try {
+      const stored = localStorage.getItem('signal.playerVolume')
+      return stored !== null && (JSON.parse(stored) as number) === 0
+    } catch { return false }
+  })
   const [controlsVisible, setControlsVisible] = useState(true)
   useEffect(() => {
     try { localStorage.setItem('signal.playerTheatreMode', JSON.stringify(theatre)) } catch { /* ignore */ }
@@ -959,6 +964,16 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   useEffect(() => {
     try { localStorage.setItem('signal.playerVolume', JSON.stringify(volumePreference)) } catch { /* ignore */ }
   }, [volumePreference])
+  // The slider stores a perceptual level while the video element uses a cubic
+  // mapping of it. Apply the level on mount as well as on change — otherwise
+  // the saved preference is never pushed to the element and every channel
+  // loads at the browser's default full volume.
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    video.volume = Math.pow(volume, 3)
+    video.muted = volume === 0
+  }, [volume])
   const hideTimerRef = useRef<number | undefined>(undefined)
   const showControls = () => {
     setControlsVisible(true)
