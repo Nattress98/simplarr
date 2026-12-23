@@ -126,6 +126,9 @@
 .player-control-button.active { color: #ff8790; }
 .player-control-button svg { width: 20px; height: 20px; }
 .player-seek { flex: 1; height: 4px; accent-color: #ed3445; cursor: pointer; }
+/* Padding + negative margins widen the wheel target around the thin slider
+   without changing the controls layout. */
+.player-volume-wrap { display: inline-flex; align-items: center; padding: 10px 12px; margin: -10px -12px; cursor: pointer; }
 .player-volume { width: 104px; height: 4px; accent-color: #ed3445; cursor: pointer; }
 .player-time { flex: 0 0 auto; color: #e8e8ea; font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .player-live { flex: 1; color: #ff6572; font-size: .62rem; font-weight: 700; letter-spacing: .08em; text-align: right; }

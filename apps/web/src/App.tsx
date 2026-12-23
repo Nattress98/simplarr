@@ -1346,7 +1346,9 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
         <div className={`player-controls ${controlsVisible ? '' : 'hidden'}`}>
           <button type="button" className="player-control-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
           <button type="button" className="player-control-button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeMutedIcon /> : <VolumeIcon />}</button>
-          <input ref={volumeRef} className="player-volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`} onChange={event => applyVolume(Number(event.target.value))} />
+          <span className="player-volume-wrap" ref={volumeRef}>
+            <input className="player-volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`} onChange={event => applyVolume(Number(event.target.value))} />
+          </span>
           <span className="player-time">{formatPlayerTime(currentTime)}</span>
           {isLive
             ? liveBehind >= 5
