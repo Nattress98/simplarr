@@ -919,6 +919,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   const [duration, setDuration] = useState(Number.POSITIVE_INFINITY)
   const [liveBehind, setLiveBehind] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
   const [compat, setCompat] = useState<{ phase: AudioCompatStatus['phase']; message: string } | null>(null)
@@ -989,15 +990,60 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
   useEffect(() => () => window.clearTimeout(hideTimerRef.current), [])
   useEffect(() => {
     const sync = () => {
-      setFullscreen(document.fullscreenElement !== null)
+      const active = Boolean(document.fullscreenElement)
+      setFullscreen(active)
+      if (active) setPseudoFullscreen(false)
       showControls()
     }
     document.addEventListener('fullscreenchange', sync)
     return () => document.removeEventListener('fullscreenchange', sync)
   }, [])
+  useEffect(() => {
+    if (!pseudoFullscreen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPseudoFullscreen(false)
+    }
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [pseudoFullscreen])
   const toggleFullscreen = () => {
-    if (document.fullscreenElement) { void document.exitFullscreen(); return }
-    void playerRef.current?.requestFullscreen()
+    if (pseudoFullscreen) { setPseudoFullscreen(false); showControls(); return }
+    if (document.fullscreenElement) { void document.exitFullscreen().catch(() => undefined); return }
+    const player = playerRef.current
+    if (!player) return
+    // iOS and some standalone PWAs do not support the Fullscreen API on
+    // arbitrary elements (or reject the request). Fall back to a CSS
+    // viewport-filling mode so the button always works.
+    const enterPseudoFullscreen = () => {
+      setFullscreen(false)
+      setPseudoFullscreen(true)
+      showControls()
+    }
+    if (document.fullscreenEnabled === false || typeof player.requestFullscreen !== 'function') {
+      enterPseudoFullscreen()
+      return
+    }
+    try {
+      const result = player.requestFullscreen() as Promise<void> | undefined
+      if (result && typeof result.then === 'function') {
+        result.then(
+          () => {
+            if (document.fullscreenElement) { setFullscreen(true); showControls() }
+            else enterPseudoFullscreen()
+          },
+          () => enterPseudoFullscreen(),
+        )
+      } else {
+        window.setTimeout(() => { if (!document.fullscreenElement) enterPseudoFullscreen() }, 250)
+      }
+    } catch {
+      enterPseudoFullscreen()
+    }
   }
   const togglePlay = () => {
     const video = videoRef.current
@@ -1312,7 +1358,8 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     // without reloading the page.
   }, [channel.id, accessToken, transcodeEnabled])
 
-  return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''}`} aria-labelledby="player-title">
+  const fullscreenActive = fullscreen || pseudoFullscreen
+  return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''} ${pseudoFullscreen ? 'pseudo-fullscreen' : ''}`} aria-labelledby="player-title">
       <div className="player-screen" onMouseMove={showControls} onMouseLeave={() => { if (playing) setControlsVisible(false) }}>
         <video
           ref={videoRef}
@@ -1357,7 +1404,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
             : <input className="player-seek" type="range" min="0" max={duration} step="0.5" value={Math.min(currentTime, duration)} aria-label="Seek" onChange={event => { const video = videoRef.current; if (video) video.currentTime = Number(event.target.value) }} />}
           <button type="button" className={`player-control-button ${theatre ? 'active' : ''}`} aria-pressed={theatre} aria-label="Theatre mode" title="Theatre mode" onClick={() => setTheatre(value => !value)}><TheatreIcon /></button>
           {compatOffered && <button type="button" className={`player-control-button ${transcodeEnabled ? 'active' : ''}`} aria-pressed={transcodeEnabled} aria-label={transcodeEnabled ? 'Turn off audio conversion' : 'Turn on audio conversion'} title={transcodeEnabled ? 'Audio conversion on — click to play without converting' : 'Audio conversion off — click to convert the audio in your browser'} onClick={() => setTranscodeEnabled(value => !value)}><TranscodeIcon /></button>}
-          <button type="button" className="player-control-button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}</button>
+          <button type="button" className="player-control-button" aria-label={fullscreenActive ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreenActive ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{fullscreenActive ? <ExitFullscreenIcon /> : <FullscreenIcon />}</button>
         </div>
       </div>
       <header className="player-header"><div><p className="eyebrow">NOW PLAYING · {channel.providerName}</p><h2 id="player-title">{channel.name}</h2></div><div className="player-actions"><button type="button" className="player-close" onClick={onClose} aria-label="Close player">×</button></div></header>

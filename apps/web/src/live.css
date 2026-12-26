@@ -103,14 +103,23 @@
 .player-inline.theatre-mode .player-warning,
 .player-inline.theatre-mode .player-compat,
 .player-inline.theatre-mode .programme-list { margin-inline: clamp(16px, 2.5vw, 44px); }
-.player-inline:fullscreen { display: flex; width: 100vw; height: 100vh; max-width: none; flex-direction: column; margin: 0; border: 0; border-radius: 0; background: #000; }
-.player-inline:fullscreen .player-screen { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; max-height: none; aspect-ratio: auto; border-radius: 0; }
+.player-inline:fullscreen,
+.player-inline.pseudo-fullscreen { display: flex; width: 100vw; height: 100vh; height: 100dvh; max-width: none; flex-direction: column; margin: 0; border: 0; border-radius: 0; background: #000; }
+.player-inline.pseudo-fullscreen { position: fixed; inset: 0; z-index: 1000; padding-bottom: env(safe-area-inset-bottom); }
+.player-inline:fullscreen .player-screen,
+.player-inline.pseudo-fullscreen .player-screen { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; max-height: none; aspect-ratio: auto; border-radius: 0; }
 .player-inline:fullscreen .player-header,
 .player-inline:fullscreen .player-error,
 .player-inline:fullscreen .player-warning,
 .player-inline:fullscreen .player-compat,
-.player-inline:fullscreen .programme-list { display: none; }
-.player-inline:fullscreen .player-controls { padding: 14px 20px; }
+.player-inline:fullscreen .programme-list,
+.player-inline.pseudo-fullscreen .player-header,
+.player-inline.pseudo-fullscreen .player-error,
+.player-inline.pseudo-fullscreen .player-warning,
+.player-inline.pseudo-fullscreen .player-compat,
+.player-inline.pseudo-fullscreen .programme-list { display: none; }
+.player-inline:fullscreen .player-controls,
+.player-inline.pseudo-fullscreen .player-controls { padding: 14px 20px; }
 .player-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; }
 .player-header .eyebrow { margin: 0 0 5px; }
 .player-header h2 { margin: 0; color: #f3f3f5; font-size: 1.05rem; }
