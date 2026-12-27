@@ -16,6 +16,11 @@ import {
   type StreamTargetChunk,
 } from 'mediabunny'
 import { audioCodecLabel, isCompatAudioCodec } from './playerSupport'
+import {
+  getAnnexBVideoParameterSets,
+  prependMissingVideoParameterSets,
+  type CompatVideoCodec,
+} from './videoCompatConfig'
 
 /**
  * Client-side audio compatibility layer.
@@ -699,8 +704,25 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
     for (const track of conversion.output.tracks) {
       if (track.source instanceof EncodedVideoPacketSource) {
         const addPacket = track.source.add.bind(track.source)
+        const videoCodec: CompatVideoCodec | null = videoTrack.codec === 'avc' || videoTrack.codec === 'hevc'
+          ? videoTrack.codec
+          : null
+        let videoConfigChecked = false
+        let videoParameterSets: ReturnType<typeof getAnnexBVideoParameterSets> | null = null
         track.source.add = (packet, meta) => {
           hasSubmittedVideoSample = true
+          if (!videoConfigChecked) {
+            videoConfigChecked = true
+            // MPEG-TS packets have no decoder configuration record in the
+            // track metadata, so the muxer derives it from the first packet.
+            // Live streams can start on a keyframe that omits SPS/PPS (or
+            // VPS for HEVC), so add the demuxer's parameter sets when needed.
+            if (videoCodec && meta?.decoderConfig && !meta.decoderConfig.description) {
+              videoParameterSets ??= getAnnexBVideoParameterSets(videoTrack, videoCodec)
+              const data = prependMissingVideoParameterSets(packet.data, videoCodec, videoParameterSets)
+              if (data) return addPacket(packet.clone({ data }), meta)
+            }
+          }
           return addPacket(packet, meta)
         }
       } else if (track.source instanceof VideoSampleSource) {
