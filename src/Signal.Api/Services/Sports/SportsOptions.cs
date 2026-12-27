@@ -24,11 +24,15 @@ public sealed class SportsOptions
     /// <summary>Base address for TheSportsDB.</summary>
     public string TheSportsDbBaseUrl { get; set; } = "https://www.thesportsdb.com";
 
-    /// <summary>Non-football sports to import from TheSportsDB.</summary>
+    /// <summary>
+    /// Non-football sports to import from TheSportsDB, in priority order. Golf
+    /// and darts come first so they are still fetched if the shared free key
+    /// rate-limits the sync part-way through the window.
+    /// </summary>
     public string[] TheSportsDbSports { get; set; } =
     [
-        "Golf", "Motorsport", "Basketball", "American Football", "Baseball", "Ice Hockey",
-        "Rugby", "Tennis", "Cricket", "Boxing", "Darts", "Cycling"
+        "Golf", "Darts", "Motorsport", "Basketball", "American Football", "Baseball",
+        "Ice Hockey", "Rugby", "Tennis", "Cricket", "Boxing", "Cycling"
     ];
 
     /// <summary>
@@ -60,6 +64,13 @@ public sealed class SportsOptions
     /// roughly 30, so the default leaves some headroom for other callers.
     /// </summary>
     public int TheSportsDbRequestsPerMinute { get; set; } = 25;
+
+    /// <summary>
+    /// How many times one sync waits out a TheSportsDB <c>Retry-After</c>
+    /// cooldown before keeping partial results and skipping the rest. Bounds
+    /// total wait time when the shared free key or IP is heavily throttled.
+    /// </summary>
+    public int TheSportsDbMaxRateLimitPauses { get; set; } = 3;
 
     /// <summary>How many TheSportsDB day requests may run in parallel.</summary>
     public int TheSportsDbConcurrency { get; set; } = 2;

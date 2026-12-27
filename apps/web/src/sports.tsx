@@ -41,6 +41,7 @@ type FixtureSummary = {
   sport: string
   name: string | null
   venue: string | null
+  hasExactStartTime: boolean
 }
 
 type CompetitionSummary = {
@@ -108,6 +109,23 @@ function daySubLabel(key: string) {
 function formatTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '--:--' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+function readStoredStrings(key: string): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown
+    return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function readStoredString(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? ''
+  } catch {
+    return ''
+  }
 }
 
 function statusClass(status: string) {
@@ -202,7 +220,8 @@ function TeamBadge({ team }: { team: TeamSummary }) {
 }
 
 function broadcastTitle(broadcast: SportsBroadcast) {
-  const parts = [broadcast.channelName, broadcast.programmeTitle, broadcast.language, broadcast.quality]
+  const time = `${formatTime(broadcast.startUtc)}–${formatTime(broadcast.endUtc)}`
+  const parts = [broadcast.channelName, broadcast.programmeTitle, time, broadcast.language, broadcast.quality]
     .filter((part): part is string => Boolean(part))
   const confidence = broadcast.isProvisional
     ? `Possible match (${broadcast.matchConfidence}%)`
@@ -238,10 +257,11 @@ function distinctBroadcasts(broadcasts: SportsBroadcast[]) {
   return distinct
 }
 
-function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onPlay }: {
+function BroadcastList({ broadcasts, expanded, favoriteCategories, showTimes, onToggle, onPlay }: {
   broadcasts: SportsBroadcast[]
   expanded: boolean
   favoriteCategories: Set<string>
+  showTimes?: boolean
   onToggle: () => void
   onPlay: (broadcast: SportsBroadcast) => void
 }) {
@@ -262,6 +282,7 @@ function BroadcastList({ broadcasts, expanded, favoriteCategories, onToggle, onP
         >
           <span className="sport-channel-play" aria-hidden="true">▶</span>
           {broadcast.isFavorite && <span className="sport-channel-star" title="Favourite channel" aria-hidden="true">★</span>}
+          {showTimes && <span className="sport-channel-time">{formatTime(broadcast.startUtc)}</span>}
           <span className="sport-channel-name">{broadcast.channelName}</span>
           {broadcast.quality && <span className="sport-channel-tag">{broadcast.quality}</span>}
         </button>
@@ -398,18 +419,11 @@ function SportPage({
   const [error, setError] = useState('')
   const [reloadVersion, setReloadVersion] = useState(0)
 
-  const [selectedCompetitions, setSelectedCompetitions] = useState<string[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('signal.sportsCompetitions') ?? '[]') as unknown
-      return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
-    } catch {
-      return []
-    }
-  })
-  const [team, setTeam] = useState(initialTeam)
-  const [selectedSports, setSelectedSports] = useState<string[]>(() => initialSport ? [initialSport] : [])
-  const [language, setLanguage] = useState('')
-  const [quality, setQuality] = useState('')
+  const [selectedCompetitions, setSelectedCompetitions] = useState<string[]>(() => readStoredStrings('signal.sportsCompetitions'))
+  const [team, setTeam] = useState(() => initialTeam || readStoredString('signal.sportsTeam'))
+  const [selectedSports, setSelectedSports] = useState<string[]>(() => initialSport ? [initialSport] : readStoredStrings('signal.sportsSports'))
+  const [language, setLanguage] = useState(() => readStoredString('signal.sportsLanguage'))
+  const [quality, setQuality] = useState(() => readStoredString('signal.sportsQuality'))
   const [now, setNow] = useState(() => Date.now())
 
   const [syncing, setSyncing] = useState(false)
@@ -440,9 +454,11 @@ function SportPage({
       .map(competition => ({ value: String(competition.id), label: competition.name }))
   }, [page.competitions, selectedSports])
 
-  useEffect(() => {
-    localStorage.setItem('signal.sportsCompetitions', JSON.stringify(selectedCompetitions))
-  }, [selectedCompetitions])
+  useEffect(() => { localStorage.setItem('signal.sportsCompetitions', JSON.stringify(selectedCompetitions)) }, [selectedCompetitions])
+  useEffect(() => { localStorage.setItem('signal.sportsSports', JSON.stringify(selectedSports)) }, [selectedSports])
+  useEffect(() => { localStorage.setItem('signal.sportsTeam', team) }, [team])
+  useEffect(() => { localStorage.setItem('signal.sportsLanguage', language) }, [language])
+  useEffect(() => { localStorage.setItem('signal.sportsQuality', quality) }, [quality])
 
   // Drop remembered competitions that are no longer available for the chosen sports.
   useEffect(() => {
@@ -484,9 +500,6 @@ function SportPage({
     const timer = window.setInterval(() => setNow(Date.now()), 30000)
     return () => window.clearInterval(timer)
   }, [])
-
-  useEffect(() => { setTeam(initialTeam) }, [initialTeam])
-  useEffect(() => { setSelectedSports(initialSport ? [initialSport] : []) }, [initialSport])
 
   const toggleSportFilter = (value: string) => {
     setSelectedSports(current => current.includes(value)
@@ -681,9 +694,21 @@ function SportPage({
                 const awayTeam = fixture.awayTeam
                 const homeFollowing = homeTeam !== null && followedTeams.some(item => item.id === homeTeam.id)
                 const awayFollowing = awayTeam !== null && followedTeams.some(item => item.id === awayTeam.id)
+                const dateOnly = fixture.hasExactStartTime === false
+                const broadcastStarts = fixture.broadcasts
+                  .map(broadcast => new Date(broadcast.startUtc).getTime())
+                  .filter(time => Number.isFinite(time))
+                const guideStart = broadcastStarts.length > 0
+                  ? new Date(Math.min(...broadcastStarts)).toISOString()
+                  : null
+                const scheduledTime = /T(\d{2}):(\d{2})/.exec(fixture.scheduledAtUtc)
+                const hasSessionStart = dateOnly && scheduledTime !== null &&
+                  (scheduledTime[1] !== '00' || scheduledTime[2] !== '00')
+                const displayedStart = hasSessionStart ? fixture.scheduledAtUtc : guideStart
                 return <li className={`sport-row ${live ? 'is-live' : ''} ${soon ? 'is-soon' : ''}`} key={fixture.id}>
                   <div className="sport-row-time">
-                    <strong>{formatTime(fixture.scheduledAtUtc)}</strong>
+                    <strong>{dateOnly ? (displayedStart ? formatTime(displayedStart) : 'TBC') : formatTime(fixture.scheduledAtUtc)}</strong>
+                    {dateOnly && <span className="sport-time-note">{hasSessionStart ? 'Session time' : guideStart ? 'Guide time' : 'Time TBC'}</span>}
                     {label && <span className={`sport-status ${state}`}>{live && <i aria-hidden="true" />}{label}</span>}
                     {soon && <span className="sport-status soon">{soonLabel(diff)}</span>}
                   </div>
@@ -716,6 +741,7 @@ function SportPage({
                       broadcasts={fixture.broadcasts}
                       expanded={expandedFixtures.has(fixture.id)}
                       favoriteCategories={favoriteCategories}
+                      showTimes={dateOnly}
                       onToggle={() => toggleFixture(fixture.id)}
                       onPlay={onPlay}
                     />

@@ -83,6 +83,23 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         "practice", "sprint", "race", "motogp", "nascar", "indycar"
     ];
 
+    private static readonly string[] DartsKeywords =
+    [
+        "darts", "pdc", "world darts", "premier league darts", "matchplay",
+        "grand slam of darts", "world series of darts"
+    ];
+
+    // Tokens that describe the format of an event rather than which event it
+    // is. They are ignored when falling back to token overlap so that
+    // "World Darts Championship Round 3 Day 1" can match the guide's
+    // "PDC World Darts Championship : Day 14".
+    private static readonly HashSet<string> EventFormatTokens = new(StringComparer.Ordinal)
+    {
+        "round", "day", "session", "leg", "legs", "match", "matches", "live",
+        "coverage", "preview", "highlights", "replay", "replays", "the", "and",
+        "v", "vs", "versus"
+    };
+
     public IReadOnlyList<BroadcastMatch> Match(
         Fixture fixture,
         Competition competition,
@@ -98,7 +115,7 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
             var programme = candidate.Programme;
             if (programme.StartUtc == default || programme.StopUtc <= programme.StartUtc) continue;
 
-            var timing = ScoreTiming(kickoff, programme.StartUtc.UtcDateTime);
+            var timing = ScoreTiming(kickoff, fixture.HasExactStartTime, programme.StartUtc.UtcDateTime);
             if (timing == 0) continue;
 
             var text = TeamNameMatcher.Normalize($"{programme.Title} {programme.Description}");
@@ -122,8 +139,13 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
             .ToArray();
     }
 
-    private static int ScoreTiming(DateTime kickoff, DateTime programmeStart)
+    private static int ScoreTiming(DateTime kickoff, bool hasExactStartTime, DateTime programmeStart)
     {
+        // Date-only fixtures sit at midnight UTC as a placeholder. The guide
+        // tells us the real session times, so accept any programme on that day.
+        if (!hasExactStartTime)
+            return programmeStart.Date == kickoff.Date ? 20 : 0;
+
         var minutes = Math.Abs((programmeStart - kickoff).TotalMinutes);
         return minutes switch
         {
@@ -140,7 +162,25 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         var names = new List<string?> { competition.Name, competition.Code };
         if (competition.Name.StartsWith("UEFA ", StringComparison.OrdinalIgnoreCase)) names.Add(competition.Name[5..]);
         if (competition.Name.StartsWith("FIFA ", StringComparison.OrdinalIgnoreCase)) names.Add(competition.Name[5..]);
-        return TeamNameMatcher.ContainsAny(normalizedText, names);
+        if (TeamNameMatcher.ContainsAny(normalizedText, names)) return true;
+
+        // Also accept a competition whose significant words are all present
+        // separately, e.g. "PDC Darts" against "PDC World Darts Championship".
+        var textTokens = normalizedText
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var normalized = TeamNameMatcher.Normalize(name);
+            if (normalized.Length < 4) continue;
+            var tokens = normalized
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(token => token.Length >= 3)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (tokens.Length >= 2 && tokens.All(textTokens.Contains)) return true;
+        }
+        return false;
     }
 
     private static int ScoreEventName(string normalizedText, string name)
@@ -149,15 +189,19 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         if (normalized.Length < 4) return 0;
         if ($" {normalizedText} ".Contains($" {normalized} ", StringComparison.Ordinal)) return 50;
 
-        // EPG titles often abbreviate long event names, so also accept a strong
-        // overlap of significant tokens (for example "Abu Dhabi Grand Prix").
+        // EPG titles often abbreviate or omit sponsor/format words from event
+        // names, so accept a strong overlap of significant whole tokens.
         var tokens = normalized
             .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(token => token.Length >= 3)
+            .Where(token => token.Length >= 3 && !EventFormatTokens.Contains(token))
+            .Distinct(StringComparer.Ordinal)
             .ToArray();
         if (tokens.Length == 0) return 0;
-        var hits = tokens.Count(token => normalizedText.Contains(token, StringComparison.Ordinal));
-        return hits >= Math.Max(2, (int)Math.Ceiling(tokens.Length * 0.6)) ? 50 : 0;
+        var textTokens = normalizedText
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.Ordinal);
+        var hits = tokens.Count(textTokens.Contains);
+        return hits >= Math.Max(2, (int)Math.Ceiling(tokens.Length * 0.5)) ? 50 : 0;
     }
 
     private static bool ScoreSportContext(string normalizedText, Competition competition, LiveChannel channel)
@@ -166,6 +210,7 @@ public sealed class SportsBroadcastMatcher(IOptions<SportsOptions> options)
         {
             "GOLF" => GolfKeywords,
             "MOTORSPORT" => MotorsportKeywords,
+            "DARTS" => DartsKeywords,
             _ => FootballKeywords
         };
         var channelText = TeamNameMatcher.Normalize($"{channel.Category} {channel.Name} {channel.OriginalName}");

@@ -154,6 +154,62 @@ public sealed class SportsBroadcastMatcherTests
         Assert.Empty(results);
     }
 
+    [Fact]
+    public void MatchesDateOnlyDartsEventAgainstSameDayEpgSessionOnSkySportsF1()
+    {
+        var matcher = CreateMatcher();
+        var fixture = new Fixture
+        {
+            Id = 5,
+            CompetitionId = 5,
+            ScheduledAtUtc = new DateTime(2026, 12, 27, 0, 0, 0, DateTimeKind.Utc),
+            HasExactStartTime = false,
+            Status = FixtureStatus.Scheduled,
+            Name = "Paddy Power World Darts Championship Round 3 Day 1",
+            Venue = "Alexandra Palace"
+        };
+        var competition = new Competition { Id = 5, Name = "PDC Darts", Sport = "Darts" };
+        var programme = Programme("SkySportsF1.uk",
+            "PDC World Darts Championship : Day 14",
+            new DateTime(2026, 12, 27, 12, 30, 0, DateTimeKind.Utc),
+            "Live darts coverage");
+        var skyF1 = Channel(21, "UK ★ SKY SPORTS F1 FHD", "UK ❖ SPORTS");
+
+        var results = matcher.Match(fixture, competition, null, null,
+            [new ChannelProgramme(skyF1, programme)]);
+
+        var result = Assert.Single(results);
+        Assert.Equal(skyF1.Id, result.Channel.Id);
+        Assert.Equal(programme, result.Programme);
+        Assert.Equal(90, result.Confidence);
+    }
+
+    [Fact]
+    public void DateOnlyEventDoesNotMatchAnotherDay()
+    {
+        var matcher = CreateMatcher();
+        var fixture = new Fixture
+        {
+            Id = 6,
+            CompetitionId = 5,
+            ScheduledAtUtc = new DateTime(2026, 12, 27, 0, 0, 0, DateTimeKind.Utc),
+            HasExactStartTime = false,
+            Status = FixtureStatus.Scheduled,
+            Name = "Paddy Power World Darts Championship Round 3 Day 1",
+            Venue = "Alexandra Palace"
+        };
+        var competition = new Competition { Id = 5, Name = "PDC Darts", Sport = "Darts" };
+        var programme = Programme("SkySportsF1.uk",
+            "PDC World Darts Championship : Day 14",
+            new DateTime(2026, 12, 26, 19, 0, 0, DateTimeKind.Utc),
+            "Live darts coverage");
+
+        var results = matcher.Match(fixture, competition, null, null,
+            [new ChannelProgramme(Channel(21, "UK ★ SKY SPORTS F1 FHD", "UK ❖ SPORTS"), programme)]);
+
+        Assert.Empty(results);
+    }
+
     private static SportsBroadcastMatcher CreateMatcher(SportsOptions? options = null) =>
         new(Options.Create(options ?? new SportsOptions()));
 
@@ -183,7 +239,7 @@ public sealed class SportsBroadcastMatcherTests
         IsAvailable = true
     };
 
-    private static EpgProgram Programme(string channelId, string title, DateTime start) =>
-        new(channelId, title, "Live football coverage", new DateTimeOffset(start, TimeSpan.Zero),
+    private static EpgProgram Programme(string channelId, string title, DateTime start, string description = "Live football coverage") =>
+        new(channelId, title, description, new DateTimeOffset(start, TimeSpan.Zero),
             new DateTimeOffset(start.AddHours(2), TimeSpan.Zero), false);
 }

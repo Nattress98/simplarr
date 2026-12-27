@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using Signal.Api.Models.Sports;
 
@@ -18,9 +19,14 @@ public sealed class TheSportsDbApi(
     IOptions<SportsOptions> options,
     ILogger<TheSportsDbApi> logger) : ISportsDataProvider
 {
-    private static readonly SemaphoreSlim RateLimitGate = new(1, 1);
-    private static readonly object RateLimitLock = new();
-    private static readonly Queue<DateTime> RequestTimestamps = new();
+    private readonly SemaphoreSlim _rateLimitGate = new(1, 1);
+    private readonly object _rateLimitLock = new();
+    private readonly Queue<DateTime> _requestTimestamps = new();
+    private DateTime _lastRequestAtUtc = DateTime.MinValue;
+    private DateTime _rateLimitedUntilUtc = DateTime.MinValue;
+    private static readonly Regex SessionTimePattern = new(
+        @"\bSession\s*\(\s*(\d{1,2}):?(\d{2})\s*(GMT|UTC|BST|CET|CEST)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Dictionary<string, (string Country, string Region)> LeagueAreas = new(StringComparer.Ordinal)
     {
         ["4482"] = ("England", "Europe"),      // FA Cup
@@ -49,32 +55,71 @@ public sealed class TheSportsDbApi(
         var teams = new Dictionary<string, ExternalTeam>(StringComparer.Ordinal);
         var fixtures = new Dictionary<string, ExternalFixture>(StringComparer.Ordinal);
 
-        var requests = new List<(DateTime Date, string? Sport, string? League)>();
+        // Serialise all TheSportsDB requests to respect the free API rate limit.
+        // Sports come before extra soccer leagues, and today comes before older
+        // days, so darts/golf and today's fixtures arrive first even if the
+        // supplemental API rate limits us part-way through the window.
+        var today = DateTime.UtcNow.Date;
+        var dates = new List<DateTime>();
         for (var date = fromUtc.Date; date < toUtc.Date; date = date.AddDays(1))
+            dates.Add(date);
+        dates.Sort((left, right) =>
         {
-            // Leagues come first so the extra soccer competitions (Europa League,
-            // cups, and so on) show up promptly even when the rate limiter makes
-            // the full window take several minutes.
-            foreach (var league in _options.TheSportsDbLeagues.Where(value => !string.IsNullOrWhiteSpace(value)))
-                requests.Add((date, null, league));
+            var leftPast = left < today ? 1 : 0;
+            var rightPast = right < today ? 1 : 0;
+            var byPast = leftPast.CompareTo(rightPast);
+            if (byPast != 0) return byPast;
+            return left < today
+                ? right.CompareTo(left)
+                : left.CompareTo(right);
+        });
+
+        var requests = new List<(DateTime Date, string? Sport, string? League)>();
+        foreach (var date in dates)
+        {
             foreach (var sport in _options.TheSportsDbSports.Where(value => !string.IsNullOrWhiteSpace(value)))
                 requests.Add((date, sport, null));
+            foreach (var league in _options.TheSportsDbLeagues.Where(value => !string.IsNullOrWhiteSpace(value)))
+                requests.Add((date, null, league));
         }
 
-        // Serialise all TheSportsDB requests to respect the free API rate limit.
-        var documents = new List<(DateTime Date, string? Sport, string? League, JsonDocument Document)>();
-        foreach (var request in requests)
+        var maxRateLimitPauses = Math.Max(0, _options.TheSportsDbMaxRateLimitPauses);
+        var rateLimitPauses = 0;
+        for (var index = 0; index < requests.Count;)
         {
-            var doc = await FetchDayAsync(request.Date, request.Sport, request.League, cancellationToken);
-            documents.Add((request.Date, request.Sport, request.League, doc));
-        }
+            if (DateTime.UtcNow < _rateLimitedUntilUtc)
+            {
+                // A previous sync exhausted its pause budget and left a cooldown
+                // in place. Skip quickly instead of hammering a blocked endpoint.
+                logger.LogInformation(
+                    "TheSportsDB is rate limited until {Until:o}; skipping requests for this sync.",
+                    _rateLimitedUntilUtc);
+                break;
+            }
 
-        // Parse sequentially so the shared collections are never mutated by
-        // multiple threads at once.
-        foreach (var doc in documents)
-        {
-            using (doc.Document)
-                Parse(doc.Document.RootElement, competitions, teams, fixtures);
+            var request = requests[index];
+            var outcome = await FetchDayAsync(request.Date, request.Sport, request.League, cancellationToken);
+            if (outcome.RateLimitDelay is { } rateLimitDelay)
+            {
+                var cooldown = rateLimitDelay < TimeSpan.Zero ? TimeSpan.Zero : rateLimitDelay;
+                _rateLimitedUntilUtc = DateTime.UtcNow + cooldown;
+                if (rateLimitPauses >= maxRateLimitPauses)
+                {
+                    logger.LogInformation(
+                        "TheSportsDB rate limit pause budget exhausted; keeping partial results and skipping the remaining requests.");
+                    break;
+                }
+
+                rateLimitPauses++;
+                await Task.Delay(cooldown, cancellationToken);
+                _rateLimitedUntilUtc = DateTime.MinValue;
+                continue;
+            }
+
+            index++;
+            if (outcome.Document is not { } doc) continue;
+            using (doc)
+                Parse(doc.RootElement, competitions, teams, fixtures);
         }
 
         logger.LogInformation(
@@ -88,32 +133,44 @@ public sealed class TheSportsDbApi(
     {
         var limit = Math.Max(1, _options.TheSportsDbRequestsPerMinute);
         var window = TimeSpan.FromMinutes(1);
+        // Spread requests evenly instead of firing the whole minute's allowance
+        // in one burst; TheSportsDB's Cloudflare rule rejects bursts even when
+        // the per-minute count is under the documented limit.
+        var spacing = TimeSpan.FromSeconds(60.0 / limit);
         while (true)
         {
             TimeSpan wait;
-            lock (RateLimitLock)
+            lock (_rateLimitLock)
             {
                 var now = DateTime.UtcNow;
-                while (RequestTimestamps.Count > 0 && now - RequestTimestamps.Peek() >= window)
-                    RequestTimestamps.Dequeue();
-                if (RequestTimestamps.Count < limit)
+                if (_lastRequestAtUtc != DateTime.MinValue && now - _lastRequestAtUtc < spacing)
                 {
-                    RequestTimestamps.Enqueue(now);
-                    return;
+                    wait = spacing - (now - _lastRequestAtUtc);
                 }
-                wait = window - (now - RequestTimestamps.Peek());
+                else
+                {
+                    while (_requestTimestamps.Count > 0 && now - _requestTimestamps.Peek() >= window)
+                        _requestTimestamps.Dequeue();
+                    if (_requestTimestamps.Count < limit)
+                    {
+                        _requestTimestamps.Enqueue(now);
+                        _lastRequestAtUtc = now;
+                        return;
+                    }
+                    wait = window - (now - _requestTimestamps.Peek());
+                }
             }
             await Task.Delay(wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1), cancellationToken);
         }
     }
 
-    private async Task<JsonDocument> FetchDayAsync(
+    private async Task<FetchOutcome> FetchDayAsync(
         DateTime date,
         string? sport,
         string? league,
         CancellationToken cancellationToken)
     {
-        await RateLimitGate.WaitAsync(cancellationToken);
+        await _rateLimitGate.WaitAsync(cancellationToken);
         try
         {
             const int maxAttempts = 3;
@@ -122,9 +179,12 @@ public sealed class TheSportsDbApi(
                 await WaitForRateLimitAsync(cancellationToken);
                 var baseUrl = _options.TheSportsDbBaseUrl.TrimEnd('/');
                 var key = Uri.EscapeDataString(_options.TheSportsDbApiKey);
-                var url = $"{baseUrl}/api/v1/json/{key}/eventsday.php?d={date:yyyy-MM-dd}";
-                if (!string.IsNullOrWhiteSpace(sport)) url += $"&s={Uri.EscapeDataString(sport)}";
-                else if (!string.IsNullOrWhiteSpace(league)) url += $"&l={Uri.EscapeDataString(league)}";
+                var query = $"d={date:yyyy-MM-dd}";
+                if (!string.IsNullOrWhiteSpace(sport)) query += $"&s={Uri.EscapeDataString(sport)}";
+                else if (!string.IsNullOrWhiteSpace(league)) query += $"&l={Uri.EscapeDataString(league)}";
+                var url = $"{baseUrl}/api/v1/json/{key}/eventsday.php?{query}";
+                // Never log the URL with the API key in it.
+                var safeUrl = $"eventsday.php?{query}";
 
                 var client = httpClientFactory.CreateClient("sports");
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -142,15 +202,21 @@ public sealed class TheSportsDbApi(
 
                 using (response)
                 {
-                    // The free API key is shared, so it is regularly saturated by
-                    // other callers. Retry those transient failures instead of
-                    // silently dropping a whole day of fixtures.
+                    if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        var delay = RetryDelay(response, attempt);
+                        logger.LogWarning(
+                            "TheSportsDB returned 429 for {Url}; pausing TheSportsDB requests for {Delay}s.",
+                            safeUrl, (int)delay.TotalSeconds);
+                        return new FetchOutcome(null, delay);
+                    }
+
                     if (IsTransient(response.StatusCode) && attempt < maxAttempts)
                     {
                         var delay = RetryDelay(response, attempt);
                         logger.LogWarning(
                             "TheSportsDB returned {Status} for {Url}; retrying in {Delay}s (attempt {Attempt}/{Max}).",
-                            (int)response.StatusCode, url, (int)delay.TotalSeconds, attempt, maxAttempts);
+                            (int)response.StatusCode, safeUrl, (int)delay.TotalSeconds, attempt, maxAttempts);
                         await Task.Delay(delay, cancellationToken);
                         continue;
                     }
@@ -158,36 +224,38 @@ public sealed class TheSportsDbApi(
                     if (!response.IsSuccessStatusCode)
                     {
                         // The supplement is optional, so one bad day must not discard
-                        // the rest of the snapshot. Free keys are also rate limited.
+                        // the rest of the snapshot.
                         logger.LogWarning(
-                            "TheSportsDB returned {Status} for {Url}; skipping that day.",
-                            (int)response.StatusCode, url);
-                        return JsonDocument.Parse("""{"events":null}""");
+                            "TheSportsDB returned {Status} for {Url}; skipping that request.",
+                            (int)response.StatusCode, safeUrl);
+                        return new FetchOutcome(JsonDocument.Parse("""{"events":null}"""), null);
                     }
 
                     try
                     {
-                        return await JsonDocument.ParseAsync(
+                        var document = await JsonDocument.ParseAsync(
                             await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+                        return new FetchOutcome(document, null);
                     }
                     catch (JsonException exception)
                     {
-                        logger.LogWarning(exception, "TheSportsDB returned an invalid payload for {Url}; skipping that day.", url);
-                        return JsonDocument.Parse("""{"events":null}""");
+                        logger.LogWarning(exception, "TheSportsDB returned an invalid payload for {Url}; skipping that request.", safeUrl);
+                        return new FetchOutcome(JsonDocument.Parse("""{"events":null}"""), null);
                     }
                 }
             }
 
-            return JsonDocument.Parse("""{"events":null}""");
+            return new FetchOutcome(JsonDocument.Parse("""{"events":null}"""), null);
         }
         finally
         {
-            RateLimitGate.Release();
+            _rateLimitGate.Release();
         }
     }
 
-    private static bool IsTransient(HttpStatusCode status) =>
-        status == HttpStatusCode.TooManyRequests || (int)status >= 500;
+    private readonly record struct FetchOutcome(JsonDocument? Document, TimeSpan? RateLimitDelay);
+
+    private static bool IsTransient(HttpStatusCode status) => (int)status >= 500;
 
     private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
     {
@@ -219,7 +287,7 @@ public sealed class TheSportsDbApi(
             var leagueId = ReadString(item, "idLeague");
             var leagueName = ReadString(item, "strLeague");
             var eventName = ReadString(item, "strEvent");
-            var scheduled = ReadDate(item);
+            var scheduled = ReadSchedule(item);
             if (eventId is null || leagueId is null || string.IsNullOrWhiteSpace(leagueName) ||
                 string.IsNullOrWhiteSpace(eventName) || scheduled is null)
                 continue;
@@ -267,12 +335,13 @@ public sealed class TheSportsDbApi(
                 competitionKey,
                 homeKey,
                 awayKey,
-                scheduled.Value,
+                scheduled.Value.ScheduledAtUtc,
                 MapStatus(ReadString(item, "strStatus"), ReadString(item, "strPostponed")),
                 homeScore,
                 awayScore,
                 isTeamEvent ? null : eventName,
-                ReadString(item, "strVenue"));
+                ReadString(item, "strVenue"),
+                scheduled.Value.HasExactStartTime);
         }
     }
 
@@ -307,18 +376,67 @@ public sealed class TheSportsDbApi(
                 ? number
                 : null;
 
-    private static DateTime? ReadDate(JsonElement item)
+    private static (DateTime ScheduledAtUtc, bool HasExactStartTime)? ReadSchedule(JsonElement item)
     {
         var timestamp = ReadString(item, "strTimestamp");
-        if (DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
-            return parsed.UtcDateTime;
-
         var date = ReadString(item, "dateEvent");
         var time = ReadString(item, "strTime");
+
+        // TheSportsDB uses midnight when it only knows the event date (common
+        // for darts and golf), so a 00:00:00 time is treated as date-only.
+        if (!string.IsNullOrWhiteSpace(timestamp) &&
+            DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedTimestamp))
+        {
+            var hasExactTime = HasNonMidnightTime(time) || parsedTimestamp.TimeOfDay != TimeSpan.Zero;
+            if (!hasExactTime && TryReadSessionStartUtc(
+                    string.IsNullOrWhiteSpace(date) ? parsedTimestamp.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : date,
+                    ReadString(item, "strResult"),
+                    out var sessionStartUtc))
+            {
+                // Darts events are day/session records, so keep the fixture
+                // date-only for broadcast matching while exposing the session
+                // start for display instead of a misleading 00:00.
+                return (sessionStartUtc, false);
+            }
+            return (parsedTimestamp.UtcDateTime, hasExactTime);
+        }
+
         if (string.IsNullOrWhiteSpace(date)) return null;
-        var combined = string.IsNullOrWhiteSpace(time) ? date : $"{date}T{time}";
-        return DateTimeOffset.TryParse(combined, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out parsed)
-            ? parsed.UtcDateTime
+        var hasExactTimeFromTime = HasNonMidnightTime(time);
+        if (!hasExactTimeFromTime && TryReadSessionStartUtc(date, ReadString(item, "strResult"), out var fallbackSessionStartUtc))
+            return (fallbackSessionStartUtc, false);
+        var combined = hasExactTimeFromTime ? $"{date}T{time}" : date;
+        return DateTimeOffset.TryParse(combined, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedDate)
+            ? (parsedDate.UtcDateTime, hasExactTimeFromTime)
             : null;
     }
+
+    private static bool TryReadSessionStartUtc(string? date, string? schedule, out DateTime startUtc)
+    {
+        startUtc = default;
+        if (string.IsNullOrWhiteSpace(date) || string.IsNullOrWhiteSpace(schedule)) return false;
+        if (!DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            return false;
+
+        var match = SessionTimePattern.Match(schedule);
+        if (!match.Success) return false;
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hour) ||
+            !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minute) ||
+            hour > 23 || minute > 59)
+            return false;
+
+        var offsetHours = match.Groups[3].Value.ToUpperInvariant() switch
+        {
+            "BST" or "CET" => 1,
+            "CEST" => 2,
+            _ => 0
+        };
+        // TheSportsDB's session labels are local times; convert to UTC.
+        startUtc = day.AddHours(hour - offsetHours).AddMinutes(minute);
+        return true;
+    }
+
+    private static bool HasNonMidnightTime(string? time) =>
+        TimeSpan.TryParse(time, CultureInfo.InvariantCulture, out var value) &&
+        value > TimeSpan.Zero && value < TimeSpan.FromDays(1);
 }

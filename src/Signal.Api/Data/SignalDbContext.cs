@@ -94,6 +94,7 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ExternalId).HasMaxLength(100).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.HasExactStartTime).IsRequired().HasDefaultValue(true);
             entity.Property(x => x.Name).HasMaxLength(300);
             entity.Property(x => x.Venue).HasMaxLength(200);
             entity.HasOne(x => x.Competition).WithMany().HasForeignKey(x => x.CompetitionId).OnDelete(DeleteBehavior.Cascade);

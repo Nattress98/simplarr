@@ -129,6 +129,7 @@ public sealed class SportsSyncService(
             fixture.Name = item.Name;
             fixture.Venue = item.Venue;
             fixture.ScheduledAtUtc = item.ScheduledAtUtc;
+            fixture.HasExactStartTime = item.HasExactStartTime;
             fixture.Status = item.Status;
             fixture.HomeScore = item.HomeScore;
             fixture.AwayScore = item.AwayScore;

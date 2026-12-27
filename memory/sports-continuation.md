@@ -61,6 +61,7 @@
 - `tests/Signal.Tests/Sports/SportsBroadcastMatcherTests.cs`
 - `tests/Signal.Tests/Sports/FootballDataApiTests.cs`
 - `tests/Signal.Tests/Sports/SportsApiTests.cs`
+- `tests/Signal.Tests/Sports/TheSportsDbApiTests.cs`
 
 Run: `dotnet test tests/Signal.Tests` and `npm run build` in `apps/web`.
 
@@ -89,7 +90,20 @@ Notes from the run:
 - The XMLTV parser now accepts a `DOCTYPE` and no longer skips the programme immediately after a filtered-out one.
 - Home dashboard verified live: 8 favourite channels with now/next, category shortcut opened Live TV pre-filtered, and a followed Sheffield United showed Millwall away on Tue 8 Dec.
 
+## Fixes (2026-12-27)
+
+- Date-only fixtures: TheSportsDB events with a `00:00:00` time (darts, golf) now set `ExternalFixture.HasExactStartTime = false`, persisted on `Fixture` (`AddFixtureExactStartTime` migration). The API exposes `hasExactStartTime`; the UI shows TBC / earliest guide time instead of `00:00` and displays each matched broadcast's start time.
+- Darts matching: `SportsBroadcastMatcher` accepts same-day EPG programmes for date-only fixtures, adds darts keywords, token-overlap matching for abbreviated event names (ignoring format words like Round/Day), and token matching for competitions such as `PDC Darts` against `PDC World Darts Championship`. Darts fixtures now match Sky Sports F1/EPG sessions that are on the same UTC day.
+- Sports layout: page is capped at 1280px and team matchups flow inline (`Home v Away`) instead of stretching across the full row on wide screens.
+- Filters: selected sports, competitions, team, language and quality persist in `localStorage` (`signal.sportsSports`, `signal.sportsCompetitions`, `signal.sportsTeam`, `signal.sportsLanguage`, `signal.sportsQuality`) across navigation and reloads while still respecting explicit Home/dashboard team or sport links.
+- TheSportsDB rate limits: requests are ordered today first, sports before extra soccer leagues, then other days; default sport priority starts with Golf then Darts. Requests are spaced evenly (`60s / TheSportsDbRequestsPerMinute`) instead of bursting. On a 429 the whole sync waits out the `Retry-After` cooldown and retries the same request, up to `TheSportsDbMaxRateLimitPauses` (default 3) per sync; after that it keeps partial results and skips remaining requests, leaving a cooldown that makes subsequent calls return quickly. API keys are redacted from warning logs.
+- Background sync runs a today-only sync first and persists it before the full window sync, so today's darts/golf fixtures and matches are visible promptly even while the rest of the window is still rate-limited/paced.
+- Observed TheSportsDB public key `123` throttling: intermittently allows a single request then returns Cloudflare `1015` with `Retry-After` 38-120s. The pause/retry logic still fetched and persisted today's darts fixture; full-window supplemental sync may complete gradually as throttling eases. Configuring a private `Sports__TheSportsDbApiKey` is advisable for reliable full-window syncs.
+- Data note: TheSportsDB has no golf events listed for 24-28 Dec 2026 (off-week), so Golf can legitimately be empty on those days; darts events are present.
+- Darts session times: TheSportsDB darts events use `strTime: 00:00:00`, but their `strResult` field carries session labels (e.g. `Afternoon Session (1230 GMT)`, `Evening Session (1900 GMT)`) and match order. `TheSportsDbApi` parses the earliest session start (`GMT`/`UTC`/`BST`/`CET`/`CEST` converted to UTC) into `ScheduledAtUtc` while keeping `HasExactStartTime = false` so same-day/evening EPG matching still applies. The UI labels these as `Session time`; fixtures without a session time fall back to earliest guide broadcast (`Guide time`) or `TBC`. Per-match staggered times like Flashscore's are not in TheSportsDB and would require another provider.
+
 ## Remaining ideas
 - Persist XMLTV programmes instead of fetching EPG during sync.
 - Expose provider/sports configuration in Settings rather than environment variables.
 - Live score polling more frequently than the fixture sync interval.
+- Existing date-only fixtures keep `HasExactStartTime = true` after migration until the next fixture sync refreshes them.

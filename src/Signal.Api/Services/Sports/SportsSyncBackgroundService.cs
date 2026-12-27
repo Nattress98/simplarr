@@ -46,6 +46,11 @@ public sealed class SportsSyncBackgroundService(
                 }
 
                 var sync = scope.ServiceProvider.GetRequiredService<SportsSyncService>();
+                // Persist today's fixtures first so darts/golf and other
+                // supplemental sports appear promptly even when TheSportsDB's
+                // rate limiter stretches the full window over several minutes.
+                var today = DateTime.UtcNow.Date;
+                await sync.SyncAsync(today, today.AddDays(1), stoppingToken);
                 await sync.SyncAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

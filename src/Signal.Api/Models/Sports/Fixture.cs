@@ -15,6 +15,11 @@ public sealed class Fixture
     public string? Name { get; set; }
     public string? Venue { get; set; }
     public DateTime ScheduledAtUtc { get; set; }
+    /// <summary>
+    /// False when the provider only supplied a calendar date (midnight UTC is a
+    /// placeholder, not a real start time), as with some darts and golf events.
+    /// </summary>
+    public bool HasExactStartTime { get; set; } = true;
     public string Status { get; set; } = FixtureStatus.Scheduled;
     public int? HomeScore { get; set; }
     public int? AwayScore { get; set; }
@@ -81,7 +86,8 @@ public sealed record FixtureSummary(
     IReadOnlyList<BroadcastSummary> Broadcasts,
     string Sport = "Soccer",
     string? Name = null,
-    string? Venue = null);
+    string? Venue = null,
+    bool HasExactStartTime = true);
 
 /// <summary>Page of fixtures with facets used to populate frontend filters.</summary>
 public sealed record FixturePage(

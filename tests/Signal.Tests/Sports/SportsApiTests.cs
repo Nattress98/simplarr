@@ -213,6 +213,28 @@ public sealed class SportsApiTests
     }
 
     [Fact]
+    public async Task SyncsDateOnlyDartsFixtureAndMatchesSameDayGuideSession()
+    {
+        await using var factory = new SportsApiFactory(dartsEvent: true);
+        using var client = factory.CreateClient();
+        await SeedChannelAsync(factory, name: "UK ★ SKY SPORTS F1 FHD", quality: "FHD", externalId: "sports-f1");
+
+        var sync = await client.PostAsync("/api/v1/sports/sync", null);
+        Assert.Equal(HttpStatusCode.OK, sync.StatusCode);
+        var syncResult = await sync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, syncResult.GetProperty("broadcastCount").GetInt32());
+
+        var darts = await client.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures?sport=Darts");
+        Assert.Equal(1, darts.GetProperty("totalCount").GetInt32());
+        var fixture = darts.GetProperty("items")[0];
+        Assert.False(fixture.GetProperty("hasExactStartTime").GetBoolean());
+        Assert.Equal(DateTime.UtcNow.Date, fixture.GetProperty("scheduledAtUtc").GetDateTime().Date);
+        var broadcast = Assert.Single(fixture.GetProperty("broadcasts").EnumerateArray());
+        Assert.Equal("UK ★ SKY SPORTS F1 FHD", broadcast.GetProperty("channelName").GetString());
+        Assert.Equal(DateTime.UtcNow.Date.AddHours(12).AddMinutes(30), broadcast.GetProperty("startUtc").GetDateTime());
+    }
+
+    [Fact]
     public async Task SyncReportsWhenNoProviderIsConfigured()
     {
         await using var factory = new SportsApiFactory(configured: false);
@@ -343,6 +365,7 @@ public sealed class SportsApiTests
         public bool Live { get; init; }
         public bool Configured { get; init; } = true;
         public bool SportEvent { get; init; }
+        public bool DartsEvent { get; init; }
         public DateTime? LastFromUtc { get; set; }
         public DateTime? LastToUtc { get; set; }
         public int SnapshotCalls { get; set; }
@@ -386,6 +409,16 @@ public sealed class SportsApiTests
                     FixtureStatus.Scheduled, null, null,
                     "Capital.com Australian Open Round 2", "Kingston Heath Golf Club"));
             }
+            if (data.DartsEvent)
+            {
+                competitions.Add(new ExternalCompetition(
+                    "test:darts", "PDC Darts", null, "England", "Europe", null, "Darts"));
+                fixtures.Add(new ExternalFixture(
+                    "test:darts-event", "test:darts", null, null, data.Kickoff.Date,
+                    FixtureStatus.Scheduled, null, null,
+                    "Paddy Power World Darts Championship Round 3 Day 1", "Alexandra Palace",
+                    HasExactStartTime: false));
+            }
 
             return Task.FromResult(new SportsDataSnapshot(competitions, teams, fixtures));
         }
@@ -397,18 +430,26 @@ public sealed class SportsApiTests
             DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken = default)
         {
             var channels = await db.Channels.ToListAsync(cancellationToken);
-            var programme = new EpgProgram(
-                "sports.uk",
-                "Premier League: Liverpool vs Manchester United",
-                "Live football coverage",
-                new DateTimeOffset(data.Kickoff, TimeSpan.Zero),
-                new DateTimeOffset(data.Kickoff.AddHours(2), TimeSpan.Zero),
-                false);
+            var programme = data.DartsEvent
+                ? new EpgProgram(
+                    "sports.f1",
+                    "PDC World Darts Championship : Day 14",
+                    "Live darts coverage",
+                    new DateTimeOffset(data.Kickoff.Date.AddHours(12).AddMinutes(30), TimeSpan.Zero),
+                    new DateTimeOffset(data.Kickoff.Date.AddHours(16).AddMinutes(30), TimeSpan.Zero),
+                    false)
+                : new EpgProgram(
+                    "sports.uk",
+                    "Premier League: Liverpool vs Manchester United",
+                    "Live football coverage",
+                    new DateTimeOffset(data.Kickoff, TimeSpan.Zero),
+                    new DateTimeOffset(data.Kickoff.AddHours(2), TimeSpan.Zero),
+                    false);
             return channels.Select(channel => new ChannelProgramme(channel, programme)).ToArray();
         }
     }
 
-    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null, bool sportEvent = false) : WebApplicationFactory<Program>
+    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null, bool sportEvent = false, bool dartsEvent = false) : WebApplicationFactory<Program>
     {
         public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-sports-{Guid.NewGuid():N}.db");
 
@@ -429,7 +470,7 @@ public sealed class SportsApiTests
                 services.RemoveAll<IHostedService>();
                 services.RemoveAll<ISportsDataProvider>();
                 services.RemoveAll<IProviderEpgCatalog>();
-                services.AddSingleton(new SportsTestData { Live = live, Configured = configured, ExtraKickoff = extraKickoff, SportEvent = sportEvent });
+                services.AddSingleton(new SportsTestData { Live = live, Configured = configured, ExtraKickoff = extraKickoff, SportEvent = sportEvent, DartsEvent = dartsEvent });
                 services.AddSingleton<ISportsDataProvider, FakeSportsDataProvider>();
                 services.AddScoped<IProviderEpgCatalog, FakeEpgCatalog>();
             });

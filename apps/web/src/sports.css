@@ -1,4 +1,7 @@
 .sport-page {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
   padding: 26px 0 80px;
   min-height: 58vh;
 }
@@ -447,6 +450,14 @@
   letter-spacing: -.01em;
 }
 
+.sport-time-note {
+  color: #8d8d96;
+  font-size: .58rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
 .sport-status {
   display: inline-flex;
   align-items: center;
@@ -481,21 +492,23 @@
 .sport-status.soon { background: #3a2f17; color: #ffcc65; }
 
 .sport-row-teams {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   min-width: 0;
 }
 
 .sport-row-team {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 9px;
   min-width: 0;
+  max-width: 100%;
 }
 
-.sport-row-team.away { justify-content: flex-end; text-align: right; }
+.sport-row-team.away { justify-content: flex-start; text-align: left; }
 
 .sport-row-event {
   display: grid;
@@ -665,6 +678,18 @@
   line-height: 1;
 }
 
+.sport-channel-time {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #ffcc65;
+  background: #2a2419;
+  font-size: .6rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .02em;
+}
+
 .sport-channel-name {
   flex: 1;
   min-width: 0;
@@ -794,7 +819,7 @@
 
 @media (max-width: 460px) {
   .sport-filters { grid-template-columns: 1fr; }
-  .sport-row-teams { grid-template-columns: 1fr; gap: 6px; }
+  .sport-row-teams { display: grid; grid-template-columns: 1fr; gap: 6px; }
   .sport-row-team.away { justify-content: flex-start; text-align: left; }
   .sport-row-versus { display: none; }
 }

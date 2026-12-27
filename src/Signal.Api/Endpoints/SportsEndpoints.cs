@@ -322,7 +322,8 @@ public static class SportsEndpoints
             .ToArray(),
         fixture.Competition?.Sport ?? "Soccer",
         fixture.Name,
-        fixture.Venue);
+        fixture.Venue,
+        fixture.HasExactStartTime);
 
     private static int QualityRank(string? quality) => quality?.ToUpperInvariant() switch
     {

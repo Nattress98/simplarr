@@ -49,7 +49,8 @@ public sealed record ExternalFixture(
     int? HomeScore,
     int? AwayScore,
     string? Name = null,
-    string? Venue = null);
+    string? Venue = null,
+    bool HasExactStartTime = true);
 
 /// <summary>A complete snapshot from an external fixture provider.</summary>
 public sealed record SportsDataSnapshot(
