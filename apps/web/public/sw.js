@@ -57,6 +57,9 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return
 
   const url = new URL(request.url)
+  // The Vite dev server serves live source modules; caching them would pin
+  // stale code across edits, so skip the cache entirely there.
+  if (self.location.port === '5173') return
   // Never cache API responses or credentials-bearing requests.
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
 

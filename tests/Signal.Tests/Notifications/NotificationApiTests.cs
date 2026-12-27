@@ -56,6 +56,42 @@ public sealed class NotificationApiTests
     }
 
     [Fact]
+    public async Task PushTestEndpointDeliversToEverySubscriptionAndPrunesExpiredOnes()
+    {
+        await using var factory = new NotificationApiFactory();
+        using var client = factory.CreateClient();
+
+        // Without a subscription there is nothing to deliver to.
+        var empty = await client.PostAsync("/api/v1/push/test", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, empty.StatusCode);
+
+        foreach (var endpoint in new[] { "https://push.example.test/device-1", "https://push.example.test/device-2" })
+            Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/v1/push/subscriptions",
+                new PushSubscriptionRequest(endpoint, "p256dh-key", "auth-secret"))).StatusCode);
+
+        var fake = factory.Services.GetRequiredService<FakePushNotificationService>();
+        fake.Result = subscription => subscription.Endpoint.EndsWith("device-2")
+            ? PushDeliveryResult.Expired
+            : PushDeliveryResult.Sent;
+
+        var response = await client.PostAsync("/api/v1/push/test", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, result.GetProperty("total").GetInt32());
+        Assert.Equal(1, result.GetProperty("sent").GetInt32());
+        Assert.Equal(1, result.GetProperty("expired").GetInt32());
+        Assert.Contains("Signal test notification", fake.Sends[0].Payload);
+
+        // The expired endpoint is pruned so future pushes do not retry it.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
+            var item = Assert.Single(await db.PushSubscriptions.ToListAsync());
+            Assert.Equal("https://push.example.test/device-1", item.Endpoint);
+        }
+    }
+
+    [Fact]
     public async Task EventSubscriptionsPreventDuplicatesAndCanBeRemoved()
     {
         await using var factory = new NotificationApiFactory();

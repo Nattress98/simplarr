@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Signal.Api.Data;
 using Signal.Api.Models.Notifications;
 using Signal.Api.Services.Authentication;
+using Signal.Api.Services.Notifications;
 
 namespace Signal.Api.Endpoints;
 
@@ -171,6 +173,44 @@ public static class NotificationEndpoints
             db.PushSubscriptions.Remove(existing);
             await db.SaveChangesAsync(cancellationToken);
             return Results.NoContent();
+        });
+
+        push.MapPost("/test", async (
+            HttpContext context, SignalDbContext db, IPushNotificationService pushService, CancellationToken cancellationToken) =>
+        {
+            var userId = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
+            var subscriptions = await db.PushSubscriptions
+                .Where(item => item.UserId == userId)
+                .ToListAsync(cancellationToken);
+            if (subscriptions.Count == 0)
+                return Results.Problem("This device has no push subscription yet. Enable notifications first.", statusCode: StatusCodes.Status422UnprocessableEntity);
+            if (!pushService.IsConfigured)
+                return Results.Problem("The server has no VAPID key configured, so push delivery is disabled.", statusCode: StatusCodes.Status422UnprocessableEntity);
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                title = "Signal test notification",
+                message = "Push delivery is working. Match and programme alerts will arrive here.",
+                tag = "signal-test",
+                url = "/",
+            });
+
+            var sent = 0;
+            var expired = 0;
+            var failed = 0;
+            foreach (var subscription in subscriptions)
+            {
+                var result = await pushService.SendAsync(subscription, payload, cancellationToken);
+                if (result == PushDeliveryResult.Sent) sent++;
+                else if (result == PushDeliveryResult.Expired)
+                {
+                    expired++;
+                    db.PushSubscriptions.Remove(subscription);
+                }
+                else failed++;
+            }
+            await db.SaveChangesAsync(cancellationToken);
+            return Results.Ok(new { sent, expired, failed, total = subscriptions.Count });
         });
 
         return group;

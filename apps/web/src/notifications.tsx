@@ -39,9 +39,9 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from([...raw].map(character => character.charCodeAt(0)))
 }
 
-// The push API needs a live service worker registration, which only exists in
-// production builds (and on iOS only once the PWA is installed to the home
-// screen). Everything degrades quietly when it is missing.
+// The push API needs a live service worker registration (registered in
+// main.tsx for every environment; on iOS it only activates once the PWA is
+// installed to the home screen). Everything degrades quietly when missing.
 function pushSupported(): boolean {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 }
@@ -124,6 +124,29 @@ export async function disablePushNotifications(): Promise<{ ok: boolean; message
   }
 }
 
+// Sends a test push to every subscription registered for this device, so the
+// whole delivery path (VAPID signing → push service → browser) can be checked
+// without waiting for a real match start.
+export async function sendTestNotification(): Promise<{ ok: boolean; message: string }> {
+  try {
+    const response = await authFetch('/api/v1/push/test', { method: 'POST' })
+    if (response.ok) {
+      const data = await response.json() as { sent: number; expired: number; failed: number; total: number }
+      if (data.sent > 0 && data.expired + data.failed === 0)
+        return { ok: true, message: `Test notification delivered to ${data.sent} device${data.sent === 1 ? '' : 's'}. Check your notifications tray.` }
+      if (data.sent > 0)
+        return { ok: true, message: `Test notification delivered to ${data.sent} of ${data.total} device${data.total === 1 ? '' : 's'} (${data.expired} expired, ${data.failed} failed).` }
+      return { ok: false, message: data.expired > 0
+        ? 'Every stored push subscription had expired. Re-enable notifications to refresh this device.'
+        : 'The push service rejected the delivery. Check the browser and push service settings.' }
+    }
+    const problem = await response.json().catch(() => null) as { detail?: string; title?: string } | null
+    return { ok: false, message: problem?.detail ?? problem?.title ?? 'Could not send the test notification.' }
+  } catch {
+    return { ok: false, message: 'Could not reach the server to send a test notification.' }
+  }
+}
+
 function readPushStatus(): Promise<PushStatus> {
   if (!pushSupported()) return Promise.resolve({ supported: false, permission: 'unsupported', subscribed: false })
   return (async () => {
@@ -136,6 +159,7 @@ function readPushStatus(): Promise<PushStatus> {
 export function NotificationSettings() {
   const [status, setStatus] = useState<PushStatus | null>(null)
   const [busy, setBusy] = useState(false)
+  const [sendingTest, setSendingTest] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
@@ -167,6 +191,16 @@ export function NotificationSettings() {
     setBusy(false)
   }
 
+  const sendTest = async () => {
+    setSendingTest(true)
+    setError('')
+    setMessage('')
+    const result = await sendTestNotification()
+    setMessage(result.ok ? result.message : '')
+    setError(result.ok ? '' : result.message)
+    setSendingTest(false)
+  }
+
   const enabled = status !== null && status.supported && status.subscribed && status.permission === 'granted'
   return <div className="account-panel">
     <div className="account-panel-heading"><div><p className="eyebrow">NOTIFICATIONS</p><h2>Match and programme alerts</h2></div></div>
@@ -179,7 +213,10 @@ export function NotificationSettings() {
     </>}
     {enabled && <>
       <p className="account-panel-note">Notifications are on for this device. Alerts are still saved to your notification history even if push delivery fails.</p>
-      <div className="account-panel-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => void disable()}>{busy ? 'Disabling…' : 'Turn off notifications'}</button></div>
+      <div className="account-panel-actions">
+        <button type="button" className="secondary-button" disabled={sendingTest} onClick={() => void sendTest()}>{sendingTest ? 'Sending…' : 'Send test notification'}</button>
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => void disable()}>{busy ? 'Disabling…' : 'Turn off notifications'}</button>
+      </div>
     </>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {message && <p className="auth-message" role="status">{message}</p>}
