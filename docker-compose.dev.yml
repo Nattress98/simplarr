@@ -11,6 +11,8 @@ services:
       SIGNAL_ADMIN_EMAIL: ${SIGNAL_ADMIN_EMAIL:-}
       SIGNAL_ADMIN_PASSWORD: ${SIGNAL_ADMIN_PASSWORD:-}
       Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
+      Notifications__VapidPublicKey: ${Notifications__VapidPublicKey:-}
+      Notifications__VapidPrivateKey: ${Notifications__VapidPrivateKey:-}
       Sports__SyncIntervalHours: ${Sports__SyncIntervalHours:-6}
       Sports__BackgroundSyncEnabled: ${Sports__BackgroundSyncEnabled:-true}
     ports:

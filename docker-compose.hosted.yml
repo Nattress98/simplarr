@@ -22,6 +22,8 @@ services:
       Email__UseSsl: ${Email__UseSsl:-true}
       Email__Username: ${Email__Username:-}
       Email__Password: ${Email__Password:-}
+      Notifications__VapidPublicKey: ${Notifications__VapidPublicKey:-}
+      Notifications__VapidPrivateKey: ${Notifications__VapidPrivateKey:-}
       ReverseProxy__TrustForwardedHeaders: "true"
       Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
       Sports__FootballDataBaseUrl: ${Sports__FootballDataBaseUrl:-https://api.football-data.org}

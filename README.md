@@ -154,6 +154,18 @@ Sports endpoints under `/api/v1/sports`:
 
 Broadcast matching links fixtures to channels in each user's own providers; endpoint responses only include broadcasts whose channel belongs to the requesting user. Sports tables store channel references and programme metadata, never stream URLs. Playback still resolves through `GET /api/v1/channels/{id}/play`, so credentials are not copied into fixture or broadcast responses.
 
+## Notifications
+
+The bell in the top bar shows notification history (match starts, fixture starts, and programme alerts) plus an unread badge, and the Accounts page has a notification settings area that requests browser permission only when you enable notifications. Delivery uses Web Push with a VAPID key pair — no Firebase. Keep the keys in the process environment (or your secret manager), not in source control; push delivery stays disabled while they are empty:
+
+```powershell
+$env:Notifications__VapidPublicKey = 'your-vapid-public-key'
+$env:Notifications__VapidPrivateKey = 'your-vapid-private-key'
+$env:Notifications__VapidSubject = 'mailto:you@example.com'
+```
+
+Generate a pair with `npx web-push generate-vapid-keys`. The Docker Compose files pass `Notifications__VapidPublicKey` and `Notifications__VapidPrivateKey` through from the env file. In-app history is persisted regardless of push success, and the background scheduler survives restarts.
+
 ## Run parser and API tests
 
 ```powershell
