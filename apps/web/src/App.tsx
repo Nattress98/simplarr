@@ -981,6 +981,14 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     window.clearTimeout(hideTimerRef.current)
     hideTimerRef.current = window.setTimeout(() => setControlsVisible(false), 2800)
   }
+  const toggleControls = () => {
+    if (controlsVisible) {
+      window.clearTimeout(hideTimerRef.current)
+      setControlsVisible(false)
+    } else {
+      showControls()
+    }
+  }
   useEffect(() => {
     if (!playing) {
       window.clearTimeout(hideTimerRef.current)
@@ -1360,13 +1368,20 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
 
   const fullscreenActive = fullscreen || pseudoFullscreen
   return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''} ${pseudoFullscreen ? 'pseudo-fullscreen' : ''}`} aria-labelledby="player-title">
-      <div className="player-screen" onMouseMove={showControls} onMouseLeave={() => { if (playing) setControlsVisible(false) }}>
+      <div
+        className="player-screen"
+        onPointerMove={event => { if (event.pointerType === 'mouse') showControls() }}
+        onPointerLeave={event => { if (event.pointerType === 'mouse' && playing) setControlsVisible(false) }}
+      >
         <video
           ref={videoRef}
           autoPlay
           playsInline
           aria-label={channel.name}
-          onClick={togglePlay}
+          onPointerUp={event => {
+            if (event.pointerType === 'mouse') togglePlay()
+            else toggleControls()
+          }}
           onPlay={() => setPlaying(true)}
           onPlaying={() => { setLoading(false); setBuffering(false); setError('') }}
           onPause={() => { setPlaying(false); setBuffering(false) }}
