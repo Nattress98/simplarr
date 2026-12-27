@@ -213,7 +213,10 @@ function App() {
     load()
     // Poll so alerts created by the background scheduler appear without a reload.
     const timer = window.setInterval(load, 60_000)
-    return () => { active = false; window.clearInterval(timer) }
+    // Actions that create a notification directly (e.g. the test button) can
+    // request an immediate badge refresh instead of waiting for the poll.
+    window.addEventListener('signal:refresh-unread', load)
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('signal:refresh-unread', load) }
   }, [apiState, authScreen, session?.userId, appPage])
 
   // Mirror followed teams into server-side TeamMatchStart subscriptions so the

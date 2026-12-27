@@ -198,6 +198,7 @@ export function NotificationSettings() {
     const result = await sendTestNotification()
     setMessage(result.ok ? result.message : '')
     setError(result.ok ? '' : result.message)
+    if (result.ok) window.dispatchEvent(new Event('signal:refresh-unread'))
     setSendingTest(false)
   }
 
@@ -223,10 +224,13 @@ export function NotificationSettings() {
   </div>
 }
 
-const TYPE_LABELS: Record<NotificationType, string> = {
+// Keyed by string so the synthetic 'Test' category (sent by the test button)
+// also gets a label; the fallback covers anything unknown.
+const TYPE_LABELS: Record<string, string> = {
   TeamMatchStart: 'Match',
   SportsEventStart: 'Event',
   EpgEventStart: 'Guide',
+  Test: 'Test',
 }
 
 function relativeTime(value: string) {

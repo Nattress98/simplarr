@@ -82,12 +82,17 @@ public sealed class NotificationApiTests
         Assert.Equal(1, result.GetProperty("expired").GetInt32());
         Assert.Contains("Signal test notification", fake.Sends[0].Payload);
 
-        // The expired endpoint is pruned so future pushes do not retry it.
+        // The expired endpoint is pruned so future pushes do not retry it, and
+        // the test itself is persisted to history regardless of delivery.
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
             var item = Assert.Single(await db.PushSubscriptions.ToListAsync());
             Assert.Equal("https://push.example.test/device-1", item.Endpoint);
+
+            var notification = Assert.Single(await db.Notifications.ToListAsync());
+            Assert.Equal(NotificationType.Test, notification.Type);
+            Assert.Equal("Signal test notification", notification.Title);
         }
     }
 

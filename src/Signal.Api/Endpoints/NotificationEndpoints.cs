@@ -195,6 +195,18 @@ public static class NotificationEndpoints
                 url = "/",
             });
 
+            // History is persisted regardless of the delivery outcome, so the test
+            // always lands in the bell even when push delivery fails.
+            db.Notifications.Add(new Notification
+            {
+                UserId = userId,
+                Type = NotificationType.Test,
+                Title = "Signal test notification",
+                Message = "Push delivery is working. Match and programme alerts will arrive here.",
+                CreatedAtUtc = DateTime.UtcNow,
+                ActionUrl = "/"
+            });
+
             var sent = 0;
             var expired = 0;
             var failed = 0;

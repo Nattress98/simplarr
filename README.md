@@ -164,7 +164,7 @@ $env:Notifications__VapidPrivateKey = 'your-vapid-private-key'
 $env:Notifications__VapidSubject = 'mailto:you@example.com'
 ```
 
-Generate a pair with `npx web-push generate-vapid-keys`. The Docker Compose files pass `Notifications__VapidPublicKey` and `Notifications__VapidPrivateKey` through from the env file. In-app history is persisted regardless of push success, and the background scheduler survives restarts. Once notifications are enabled, the Accounts page also has a **Send test notification** button (`POST /api/v1/push/test`) that delivers a test push to every subscription on the device and prunes expired ones.
+Generate a pair with `npx web-push generate-vapid-keys`. The Docker Compose files pass `Notifications__VapidPublicKey` and `Notifications__VapidPrivateKey` through from the env file. In-app history is persisted regardless of push success, and the background scheduler survives restarts. Once notifications are enabled, the Accounts page also has a **Send test notification** button (`POST /api/v1/push/test`) that delivers a test push to every subscription on the device and prunes expired ones; the test is also saved to your notification history so you can confirm it landed there.
 
 ## Run parser and API tests
 

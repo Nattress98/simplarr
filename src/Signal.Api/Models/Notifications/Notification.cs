@@ -28,6 +28,8 @@ public static class NotificationType
     public const string TeamMatchStart = "TeamMatchStart";
     public const string SportsEventStart = "SportsEventStart";
     public const string EpgEventStart = "EpgEventStart";
+    /// <summary>Synthetic category for the "Send test notification" button; never bell-subscribed.</summary>
+    public const string Test = "Test";
 
     public static bool IsKnown(string type) => type is TeamMatchStart or SportsEventStart or EpgEventStart;
 }

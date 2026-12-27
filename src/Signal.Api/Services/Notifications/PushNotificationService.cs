@@ -58,7 +58,7 @@ public sealed class PushNotificationService(IOptions<NotificationOptions> option
         }
         catch (Exception exception) when (exception is WebPush.WebPushException or HttpRequestException)
         {
-            logger.LogDebug(exception, "Web push delivery to {Endpoint} failed.", subscription.Endpoint);
+            logger.LogWarning(exception, "Web push delivery to {Endpoint} failed.", subscription.Endpoint);
             return PushDeliveryResult.Failed;
         }
     }
