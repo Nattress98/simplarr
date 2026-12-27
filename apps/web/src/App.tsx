@@ -29,6 +29,7 @@ import {
   type AuthUser,
 } from './auth'
 import { readScopedJson, resolveStorageScope, writeScopedJson } from './userStorage'
+import { BellIcon, EventBell, NotificationSettings, NotificationsPage, fetchUnreadCount } from './notifications'
 
 type Installation = {
   name: string
@@ -40,7 +41,7 @@ type Installation = {
 type ApiState = 'loading' | 'connected' | 'offline'
 type AuthScreen = 'off' | 'checking' | 'setup' | 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'invite' | 'authenticated'
 type AuthLink = { kind: 'verify' | 'reset' | 'invite'; email: string; token: string } | null
-type AppPage = 'home' | 'sports' | 'live' | 'guide' | 'account'
+type AppPage = 'home' | 'sports' | 'live' | 'guide' | 'notifications' | 'account'
 type Provider = { id: number; name: string; type: 'm3u' | 'xtream'; createdAtUtc: string; lastTestedAtUtc: string | null; lastSyncedAtUtc: string | null; lastChannelCount: number | null }
 type HouseholdMember = { id: string; email: string | null; isOwner: boolean }
 type HouseholdInviteSummary = { id: string; email: string; createdAtUtc: string; expiresAtUtc: string }
@@ -86,7 +87,7 @@ function selectedChannelIdFromUrl() {
 
 function initialAppPage(): AppPage {
   const page = window.location.hash.slice(1)
-  if (page === 'sports' || page === 'live' || page === 'guide' || page === 'home' || page === 'account') return page
+  if (page === 'sports' || page === 'live' || page === 'guide' || page === 'home' || page === 'notifications' || page === 'account') return page
   return selectedChannelIdFromUrl() === null ? 'home' : 'live'
 }
 
@@ -200,6 +201,48 @@ function App() {
   const guideRequestedLengthRef = useRef(-1)
 
   useEffect(() => subscribeSession(next => setSessionState(next)), [])
+
+  const [unreadCount, setUnreadCount] = useState(0)
+  useEffect(() => {
+    if (apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated')) {
+      setUnreadCount(0)
+      return
+    }
+    let active = true
+    const load = () => { void fetchUnreadCount().then(count => { if (active) setUnreadCount(count) }) }
+    load()
+    // Poll so alerts created by the background scheduler appear without a reload.
+    const timer = window.setInterval(load, 60_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [apiState, authScreen, session?.userId, appPage])
+
+  // Mirror followed teams into server-side TeamMatchStart subscriptions so the
+  // scheduler can announce kick-offs even when no browser is open.
+  useEffect(() => {
+    if (apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated')) return
+    let active = true
+    void (async () => {
+      try {
+        const response = await authFetch('/api/v1/notifications/subscriptions')
+        if (!response.ok || !active) return
+        const subscriptions = await response.json() as { type: string; entityId: number }[]
+        const teamSubscriptions = subscriptions.filter(item => item.type === 'TeamMatchStart')
+        const wanted = new Set(followedTeams.map(team => team.id))
+        const existing = new Set(teamSubscriptions.map(item => item.entityId))
+        await Promise.allSettled([
+          ...followedTeams.filter(team => !existing.has(team.id)).map(team =>
+            authFetch('/api/v1/notifications/subscriptions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'TeamMatchStart', entityId: team.id }),
+            })),
+          ...teamSubscriptions.filter(item => !wanted.has(item.entityId)).map(item =>
+            authFetch(`/api/v1/notifications/subscriptions/TeamMatchStart/${item.entityId}`, { method: 'DELETE' })),
+        ])
+      } catch { /* the bell toggles still work without this sync */ }
+    })()
+    return () => { active = false }
+  }, [apiState, authScreen, session?.userId, followedTeams])
 
   useEffect(() => {
     if (!session) return
@@ -328,6 +371,11 @@ function App() {
         setAppPage(page)
         return
       }
+      if (page === 'notifications') {
+        setPlayingChannel(null)
+        setAppPage('notifications')
+        return
+      }
       if (page === 'account') {
         setPlayingChannel(null)
         setAppPage('account')
@@ -435,7 +483,7 @@ function App() {
   useEffect(() => {
     // 'checking' is the initial state while a saved session is being restored;
     // demoting to home here would bounce a refreshed #account/#live page back.
-    if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports' || appPage === 'account') && (authScreen !== 'off' && authScreen !== 'authenticated' && authScreen !== 'checking')) {
+    if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports' || appPage === 'notifications' || appPage === 'account') && (authScreen !== 'off' && authScreen !== 'authenticated' && authScreen !== 'checking')) {
       setAppPage('home')
       updateAppUrl('home', selectedChannelId)
       return
@@ -832,6 +880,46 @@ function App() {
     pushAppState('account')
   }
 
+  const navigateNotifications = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      pushAppState('home')
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setAppPage('notifications')
+    pushAppState('notifications')
+  }
+
+  // Opens an action URL carried by a notification, e.g. "/sports" or
+  // "/live?channel=3". Falls back to a full navigation for anything else.
+  const openNotificationUrl = (actionUrl: string) => {
+    const url = new URL(actionUrl, window.location.origin)
+    if (url.pathname === '/live' || url.pathname === '/guide') {
+      const channelId = url.searchParams.get('channel')
+      const id = channelId !== null && /^\d+$/.test(channelId) ? Number(channelId) : null
+      setPlayingChannel(null)
+      setPlaybackRestoreError('')
+      const page = url.pathname === '/guide' ? 'guide' : 'live'
+      setAppPage(page)
+      pushAppState(page, id)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    if (url.pathname === '/sports') {
+      setPlayingChannel(null)
+      setPlaybackRestoreError('')
+      setAppPage('sports')
+      pushAppState('sports')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    window.location.href = `${url.pathname}${url.search}${url.hash}`
+  }
+
   const switchLiveView = (view: 'live' | 'guide') => {
     setAppPage(view)
     pushAppState(view, playingChannel?.id ?? null)
@@ -1138,10 +1226,16 @@ function App() {
       <header className="topbar">
         <a className="brand" href="/" aria-label="Signal home"><span className="brand-mark">S</span><span>SIGNAL</span></a>
         <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a className={appPage === 'sports' ? 'active' : ''} href="#sports" onClick={navigateSports}>Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
-        <a className={`account-link ${appPage === 'account' ? 'active' : ''}`} href="#account" onClick={navigateAccounts} aria-label="Your account, household and providers">
-          <span className="account-link-mark" aria-hidden="true">{(signedInAs || 'S').charAt(0).toUpperCase()}</span>
-          <span className="account-link-text">Accounts</span>
-        </a>
+        <div className="topbar-actions">
+          {(apiState === 'connected' && (authScreen === 'off' || authScreen === 'authenticated')) && <a className={`notifications-link ${appPage === 'notifications' ? 'active' : ''}`} href="#notifications" onClick={navigateNotifications} aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'} title="Notifications">
+            <BellIcon filled={unreadCount > 0} />
+            {unreadCount > 0 && <span className="notifications-badge">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+          </a>}
+          <a className={`account-link ${appPage === 'account' ? 'active' : ''}`} href="#account" onClick={navigateAccounts} aria-label="Your account, household and providers">
+            <span className="account-link-mark" aria-hidden="true">{(signedInAs || 'S').charAt(0).toUpperCase()}</span>
+            <span className="account-link-text">Accounts</span>
+          </a>
+        </div>
       </header>
       {appPage === 'home' && <>
         {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated')
@@ -1245,6 +1339,7 @@ function App() {
           <p className="account-panel-note">Signed in as <strong>{signedInAs}</strong>{isAdmin ? ' with installation admin access.' : '.'} Your favourites and watched history are saved to this account.</p>
           <div className="account-panel-actions"><button type="button" className="secondary-button" onClick={() => void logout()}>Sign out</button></div>
         </div>}
+        <NotificationSettings />
         {authScreen === 'authenticated' && <div className="account-panel">
           <div className="account-panel-heading"><div><p className="eyebrow">HOUSEHOLD</p><h2>Household members</h2></div></div>
           <p className="account-panel-note">Invite someone to share your TV providers. They get their own favourites and history, while the provider connection is managed for everyone by the household owner.</p>
@@ -1316,6 +1411,7 @@ function App() {
         </div>}
       </section>}
       {appPage === 'sports' && <SportPage key={`${preferenceScope ?? ''}\u0000${sportsTeam}\u0000${sportsSport}`} isAdmin={isAdmin} storageScope={preferenceScope} favoriteCategories={favoriteCategories} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
+      {appPage === 'notifications' && <NotificationsPage onOpen={openNotificationUrl} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
         {playingChannel && <ChannelPlayer key={playingChannel.id} channel={playingChannel} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage); markChannelPlayed(playingChannel) }} />}
         <div className="live-filters" aria-label="Filter channels">
@@ -2079,7 +2175,10 @@ function ProgrammeList({ channel, onClose }: { channel: LiveChannel; onClose?: (
   return <section className="programme-list" aria-label={`Programmes for ${channel.name}`}>
     <header className="programme-list-heading">
       <h2>Now &amp; Next</h2>
-      {onClose && <button type="button" className="programme-list-close" onClick={onClose} aria-label="Close guide">×</button>}
+      <div className="programme-list-actions">
+        <EventBell type="EpgEventStart" entityId={channel.id} label={`a new programme on ${channel.name}`} />
+        {onClose && <button type="button" className="programme-list-close" onClick={onClose} aria-label="Close guide">×</button>}
+      </div>
     </header>
     {loading && <p className="programme-list-status" role="status">Loading guide…</p>}
     {!loading && error && <p className="programme-list-status">{error}</p>}

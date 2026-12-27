@@ -1,6 +1,6 @@
 /* Accounts page: topbar account link, profile/household/providers/danger panels.
    Loaded after App.css, auth.css and providers.css so these overrides win. */
-.account-link{margin-left:auto;display:flex;align-items:center;gap:9px;border:1px solid #ffffff18;border-radius:20px;padding:5px 13px 5px 5px;font-size:11px;color:#bbb9c0;text-decoration:none;transition:color .15s,border-color .15s}
+.account-link{display:flex;align-items:center;gap:9px;border:1px solid #ffffff18;border-radius:20px;padding:5px 13px 5px 5px;font-size:11px;color:#bbb9c0;text-decoration:none;transition:color .15s,border-color .15s}
 .account-link:hover{color:#fff}
 .account-link.active{color:#fff;border-color:#ef334055}
 .account-link-mark{width:26px;height:26px;display:grid;place-items:center;border-radius:50%;background:#2b2b30;color:#f2f0f4;font:700 12px Manrope,sans-serif}

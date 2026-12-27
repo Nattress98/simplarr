@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { authFetch } from './auth'
+import { EventBell } from './notifications'
 import { readScopedString, readScopedStrings, writeScopedJson, writeScopedString } from './userStorage'
 import './sports.css'
 
@@ -713,6 +714,12 @@ function SportPage({
                   {hasScore && <div className="sport-row-score" aria-label={`${fixture.homeScore} to ${fixture.awayScore}`}>
                     {fixture.homeScore}<span>–</span>{fixture.awayScore}
                   </div>}
+
+                  <EventBell
+                    type="SportsEventStart"
+                    entityId={fixture.id}
+                    label={homeTeam && awayTeam ? `${homeTeam.name} v ${awayTeam.name}` : fixture.name ?? fixture.competitionName}
+                  />
 
                   <div className={`sport-row-broadcasts ${fixture.broadcasts.length === 0 ? 'is-empty' : ''}`}>
                     <BroadcastList

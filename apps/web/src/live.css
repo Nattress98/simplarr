@@ -156,6 +156,7 @@
 .player-compat.failed { color: #ff8790; }
 .programme-list { margin: 0; padding: 14px 16px 16px; border-top: 1px solid #24242a; background: transparent; }
 .programme-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.programme-list-actions { display: flex; align-items: center; gap: 8px; }
 .programme-list-heading h2 { margin: 0; color: #a5a5ae; font-size: .66rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 .programme-list-close { flex: 0 0 auto; width: 32px; height: 32px; border: 1px solid #34343b; border-radius: 7px; color: #d4d4da; background: #1d1d22; font-size: 1.25rem; line-height: 1; cursor: pointer; }
 .programme-list-close:hover { color: #fff; border-color: #56565f; background: #242429; }

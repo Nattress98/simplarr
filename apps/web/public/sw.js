@@ -25,6 +25,33 @@ self.addEventListener('activate', event => {
   )
 })
 
+self.addEventListener('push', event => {
+  if (!event.data) return
+  let payload = {}
+  try { payload = event.data.json() } catch { payload = { message: event.data.text() } }
+  event.waitUntil(self.registration.showNotification(payload.title || 'Signal', {
+    body: payload.message ?? '',
+    tag: payload.tag,
+    data: { url: payload.url || '/' },
+  }))
+})
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close()
+  const url = event.notification.data?.url || '/'
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of clientList) {
+      try {
+        await client.focus()
+        if ('navigate' in client) await client.navigate(url)
+        return
+      } catch { /* client may already be gone */ }
+    }
+    await self.clients.openWindow(url)
+  })())
+})
+
 self.addEventListener('fetch', event => {
   const { request } = event
   if (request.method !== 'GET') return

@@ -10,6 +10,7 @@ using Signal.Api.Models.Sports;
 using Signal.Api.Data;
 using Signal.Api.Models;
 using Signal.Api.Services.Authentication;
+using Signal.Api.Services.Notifications;
 using Signal.Api.Services.Providers;
 using Signal.Api.Services.Sports;
 
@@ -52,6 +53,7 @@ builder.Services.AddHttpClient("epg", client => client.Timeout = TimeSpan.FromMi
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli })
     .RemoveAllLoggers();
 builder.Services.Configure<SportsOptions>(builder.Configuration.GetSection(SportsOptions.SectionName));
+builder.Services.Configure<NotificationOptions>(builder.Configuration.GetSection(NotificationOptions.SectionName));
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
     options.User.RequireUniqueEmail = true;
@@ -78,6 +80,9 @@ builder.Services.AddSingleton<SportsBroadcastMatcher>();
 builder.Services.AddScoped<IProviderEpgCatalog, ProviderEpgCatalog>();
 builder.Services.AddScoped<SportsSyncService>();
 builder.Services.AddHostedService<SportsSyncBackgroundService>();
+builder.Services.AddScoped<IChannelEpgService, ChannelEpgService>();
+builder.Services.AddSingleton<IPushNotificationService, PushNotificationService>();
+builder.Services.AddHostedService<NotificationSchedulerBackgroundService>();
 builder.Services.AddAuthentication("SignalBearer")
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, AccessTokenAuthenticationHandler>("SignalBearer", _ => { });
 builder.Services.AddAuthorization();
@@ -181,6 +186,7 @@ app.MapAuthEndpoints();
 app.MapProviderEndpoints(authenticationEnabled);
 app.MapChannelEndpoints(authenticationEnabled);
 app.MapSportsEndpoints(authenticationEnabled);
+app.MapNotificationEndpoints(authenticationEnabled);
 if (servesWebClient) app.MapFallbackToFile("index.html").AllowAnonymous();
 app.Run();
 

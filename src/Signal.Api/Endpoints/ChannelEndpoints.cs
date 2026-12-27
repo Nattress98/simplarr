@@ -143,52 +143,16 @@ public static class ChannelEndpoints
         });
 
         group.MapGet("/{id:int}/epg", async (
-            int id, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients,
-            IMemoryCache cache, CancellationToken cancellationToken) =>
+            int id, HttpContext context, SignalDbContext db, IChannelEpgService epg, CancellationToken cancellationToken) =>
         {
             var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
-            var source = await db.Channels.AsNoTracking()
-                .Where(channel => channel.Id == id && channel.IsAvailable && channel.Provider.OwnerUserId == owner)
-                .Select(channel => new { channel.Id, channel.ProviderId, channel.ExternalId, channel.EpgChannelId, channel.Provider.Type, channel.Provider.ProtectedCredentials })
-                .SingleOrDefaultAsync(cancellationToken);
-            if (source is null) return Results.NotFound();
-            if (string.IsNullOrWhiteSpace(source.EpgChannelId) && source.Type == "m3u") return Results.Ok(Array.Empty<EpgProgram>());
+            var exists = await db.Channels.AsNoTracking().AnyAsync(
+                channel => channel.Id == id && channel.IsAvailable && channel.Provider.OwnerUserId == owner, cancellationToken);
+            if (!exists) return Results.NotFound();
 
             try
             {
-                IReadOnlyList<EpgProgram> programs;
-                if (source.Type == "xtream")
-                {
-                    programs = await cache.GetOrCreateAsync($"epg:channel:{id}", async entry =>
-                    {
-                        entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10);
-                        var credentials = JsonSerializer.Deserialize<ProviderCredentials>(
-                            protection.CreateProtector("Signal.ProviderCredentials.v1").Unprotect(source.ProtectedCredentials));
-                        if (credentials is null) return Array.Empty<EpgProgram>();
-                        var http = clients.CreateClient("providers");
-                        if (string.IsNullOrWhiteSpace(source.ExternalId)) return Array.Empty<EpgProgram>();
-                        return await new XtreamClient(http, new Uri(credentials.Url), credentials.Username!, credentials.Password!).GetShortEpgAsync(source.ExternalId, cancellationToken);
-                    }) ?? Array.Empty<EpgProgram>();
-                }
-                else
-                {
-                    var providerPrograms = await cache.GetOrCreateAsync($"epg:provider:{source.ProviderId}", async entry =>
-                    {
-                        entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10);
-                        var credentials = JsonSerializer.Deserialize<ProviderCredentials>(
-                            protection.CreateProtector("Signal.ProviderCredentials.v1").Unprotect(source.ProtectedCredentials));
-                        if (credentials is null) return Array.Empty<EpgProgram>();
-                        var http = clients.CreateClient("providers");
-                        var guideUri = await new M3uClient(http).GetGuideUriAsync(new Uri(credentials.Url), cancellationToken);
-                        if (guideUri is null) return Array.Empty<EpgProgram>();
-                        using var response = await http.GetAsync(guideUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                        response.EnsureSuccessStatusCode();
-                        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                        return await XmlTvParser.ParseAsync(stream, now: null, cancellationToken: cancellationToken);
-                    }) ?? Array.Empty<EpgProgram>();
-                    programs = providerPrograms.Where(program => StringComparer.Ordinal.Equals(program.ChannelId, source.EpgChannelId)).ToArray();
-                }
-                return Results.Ok(programs);
+                return Results.Ok(await epg.GetChannelProgrammesAsync(id, cancellationToken));
             }
             catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidDataException or UriFormatException or System.Xml.XmlException)
             {
