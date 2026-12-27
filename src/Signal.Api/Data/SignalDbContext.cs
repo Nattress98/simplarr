@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Signal.Api.Models;
+using Signal.Api.Models.Notifications;
 using Signal.Api.Models.Sports;
 
 namespace Signal.Api.Data;
@@ -17,6 +18,9 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
     public DbSet<Team> Teams => Set<Team>();
     public DbSet<Fixture> Fixtures => Set<Fixture>();
     public DbSet<Broadcast> Broadcasts => Set<Broadcast>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
+    public DbSet<NotificationSubscription> NotificationSubscriptions => Set<NotificationSubscription>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -144,6 +148,38 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.HasOne(x => x.Channel).WithMany().HasForeignKey(x => x.ChannelId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => new { x.FixtureId, x.ChannelId }).IsUnique();
             entity.HasIndex(x => x.StartUtc);
+        });
+
+        // Notification entities configuration
+        modelBuilder.Entity<Notification>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Type).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Message).HasMaxLength(1000);
+            entity.Property(x => x.RelatedEntityType).HasMaxLength(40);
+            entity.Property(x => x.ActionUrl).HasMaxLength(500);
+            entity.HasIndex(x => new { x.UserId, x.DeletedAtUtc, x.CreatedAtUtc });
+            entity.HasIndex(x => new { x.UserId, x.ReadAtUtc });
+        });
+
+        modelBuilder.Entity<PushSubscription>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Endpoint).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.P256dh).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.Auth).HasMaxLength(500).IsRequired();
+            entity.HasIndex(x => new { x.UserId, x.Endpoint }).IsUnique();
+        });
+
+        modelBuilder.Entity<NotificationSubscription>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Type).HasMaxLength(40).IsRequired();
+            entity.HasIndex(x => new { x.UserId, x.Type, x.EntityId }).IsUnique();
         });
     }
 }

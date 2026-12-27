@@ -1,0 +1,55 @@
+/* Top bar bell + badge */
+.topbar-actions{margin-left:auto;display:flex;align-items:center;gap:12px}
+
+.notifications-link{position:relative;display:flex;align-items:center;justify-content:center;width:38px;height:38px;border:1px solid #ffffff18;border-radius:50%;color:#bbb9c0;text-decoration:none;transition:color .15s,border-color .15s}
+.notifications-link svg{width:17px;height:17px}
+.notifications-link:hover,.notifications-link.active{color:#fff;border-color:#ef334055}
+.notifications-link:focus-visible{outline:2px solid #ef535d;outline-offset:2px}
+.notifications-badge{position:absolute;top:-4px;right:-4px;min-width:17px;height:17px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:#ef3340;color:#fff;font:700 10px Manrope,sans-serif}
+
+/* Event bells on fixtures, guide rows and the player */
+.event-bell{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:1px solid #ffffff14;border-radius:50%;background:transparent;color:#8b8990;cursor:pointer;transition:color .15s,border-color .15s}
+.event-bell svg{width:15px;height:15px}
+.event-bell:hover{color:#fff;border-color:#ffffff33}
+.event-bell.is-subscribed{color:#ef3340;border-color:#ef334055}
+.event-bell:disabled{opacity:.5;cursor:default}
+.event-bell:focus-visible{outline:2px solid #ef535d;outline-offset:2px}
+
+/* Notification history page */
+.notifications-page{padding:48px 0 80px;max-width:760px}
+.notifications-header{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:26px}
+.notifications-eyebrow{margin:0 0 12px;color:#aaa8ad;font-size:10px;font-weight:700;letter-spacing:.16em}
+.notifications-header h1{margin:0;font:700 clamp(30px,4vw,44px)/1.1 Manrope,sans-serif;letter-spacing:-.04em}
+.notifications-subtitle{margin:12px 0 0;font-size:13px;line-height:1.6;color:#aaa8ad;max-width:520px}
+.notifications-mark-all{flex:none;border:1px solid #ffffff18;border-radius:20px;background:transparent;color:#bbb9c0;font-size:11px;padding:7px 14px;cursor:pointer}
+.notifications-mark-all:hover{color:#fff;border-color:#ef334055}
+
+.notifications-status{color:#8b8990;font-size:13px}
+.notifications-error{color:#ff8a90;font-size:13px}
+.notifications-empty{border:1px dashed #ffffff1a;border-radius:12px;padding:36px 28px;display:grid;gap:8px;justify-items:start}
+.notifications-empty strong{font:700 16px Manrope,sans-serif}
+.notifications-empty span{color:#8b8990;font-size:13px}
+
+.notifications-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.notification-row{display:flex;align-items:stretch;gap:6px;border:1px solid #ffffff12;border-radius:10px;background:#141416;overflow:hidden}
+.notification-row.is-unread{border-color:#ef334033;background:#1a1416}
+.notification-open{flex:1;display:flex;align-items:center;gap:12px;padding:12px 14px;background:none;border:0;color:inherit;text-align:left;cursor:pointer;min-width:0}
+.notification-open:hover{background:#ffffff08}
+.notification-open:focus-visible{outline:2px solid #ef535d;outline-offset:-2px}
+.notification-type{flex:none;font:700 9px Manrope,sans-serif;letter-spacing:.12em;color:#aaa8ad;border:1px solid #ffffff1a;border-radius:4px;padding:3px 7px}
+.notification-row.is-unread .notification-type{color:#ef8a90;border-color:#ef334044}
+.notification-copy{display:grid;gap:2px;min-width:0}
+.notification-copy strong{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.notification-copy small{color:#8b8990;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.notification-time{flex:none;margin-left:auto;color:#71707a;font-size:11px}
+.notification-remove{flex:none;width:34px;border:0;background:none;color:#71707a;font-size:16px;cursor:pointer}
+.notification-remove:hover{color:#ff8a90}
+
+.notifications-more{margin:18px auto 0;display:block;border:1px solid #ffffff18;border-radius:20px;background:transparent;color:#bbb9c0;font-size:12px;padding:9px 20px;cursor:pointer}
+.notifications-more:hover{color:#fff;border-color:#ef334055}
+.notifications-more:disabled{opacity:.6;cursor:default}
+
+@media (max-width:720px){
+  .notifications-page{padding-top:32px}
+  .notifications-header{flex-direction:column;align-items:flex-start}
+}

@@ -435,6 +435,7 @@
 .sport-row-event { grid-column: 2; }
 .sport-row-score { grid-column: 3; }
 .sport-row-broadcasts { grid-column: 4; }
+.sport-row .event-bell { grid-column: 5; justify-self: end; }
 
 .sport-row-time {
   display: grid;

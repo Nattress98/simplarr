@@ -498,6 +498,7 @@ public sealed class ProviderFlowTests
                 services.RemoveAll<DbContextOptions<SignalDbContext>>();
                 services.AddDbContext<SignalDbContext>(options => options.UseSqlite($"Data Source={DatabasePath}"));
                 services.AddHttpClient("providers").ConfigurePrimaryHttpMessageHandler(() => new StubHandler());
+                services.AddHttpClient("epg").ConfigurePrimaryHttpMessageHandler(() => new StubHandler());
                 if (emailSender is not null)
                 {
                     services.RemoveAll<IEmailSender>();
