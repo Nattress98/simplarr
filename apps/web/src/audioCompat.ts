@@ -733,9 +733,21 @@ export async function startAudioCompat(options: AudioCompatOptions): Promise<Aud
         }
       } else if (track.source instanceof AudioSampleSource) {
         const addSample = track.source.add.bind(track.source)
-        track.source.add = (sample) => {
+        track.source.add = async (sample) => {
           hasSubmittedAudioSample = true
-          return addSample(sample)
+          // E-AC-3 (and some HLS streams) can switch channel layouts mid-stream,
+          // e.g. from stereo to 5.1 during an ad break. The encoder wrapper
+          // rejects mixed channel counts before our `process` callback runs, so
+          // normalize every sample to the stereo target here first.
+          if (sample.numberOfChannels === 2) {
+            return addSample(sample)
+          }
+          const downmixed = downmixToStereo(sample)
+          try {
+            await addSample(downmixed)
+          } finally {
+            downmixed.close()
+          }
         }
       }
     }
