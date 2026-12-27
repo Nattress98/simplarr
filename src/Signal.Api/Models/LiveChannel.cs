@@ -19,6 +19,13 @@ public sealed class LiveChannel
     public string SearchText { get; set; } = "";
     public string ProtectedStreamUrl { get; set; } = "";
     public bool IsAvailable { get; set; }
+}
+
+public sealed class UserChannelState
+{
+    public string WorkspaceId { get; set; } = "";
+    public int ChannelId { get; set; }
+    public LiveChannel Channel { get; set; } = null!;
     public bool IsFavorite { get; set; }
     public DateTime LastSeenAtUtc { get; set; }
     public DateTime PlayedAtUtc { get; set; }

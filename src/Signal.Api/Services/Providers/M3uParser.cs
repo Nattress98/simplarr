@@ -10,6 +10,9 @@ public static partial class M3uParser
     [GeneratedRegex("([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s,]*))", RegexOptions.CultureInvariant)]
     private static partial Regex AttributeRegex();
 
+    [GeneratedRegex(@"\b(?:vod|movies?|series|films?|tv ?shows?|sitcoms?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex VodLabelRegex();
+
     public static IReadOnlyList<ProviderChannel> Parse(TextReader reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
@@ -32,8 +35,15 @@ public static partial class M3uParser
             else if (line.Length > 0 && !line.StartsWith('#') && attributes is not null)
             {
                 string? Get(string key) => attributes.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value.Trim() : null;
+                var group = Get("group-title");
+                if (IsVod(group, line))
+                {
+                    attributes = null;
+                    name = null;
+                    continue;
+                }
                 int? catchupDays = int.TryParse(Get("catchup-days"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsedDays) ? parsedDays : null;
-                channels.Add(new ProviderChannel(Get("tvg-id"), name ?? Get("tvg-name") ?? Decode(line).Trim(), Get("tvg-name"), Get("tvg-logo"), Get("group-title"), NormalizeLanguage(Get("tvg-language")), Get("tvg-id"), line,
+                channels.Add(new ProviderChannel(Get("tvg-id"), name ?? Get("tvg-name") ?? Decode(line).Trim(), Get("tvg-name"), Get("tvg-logo"), group, NormalizeLanguage(Get("tvg-language")), Get("tvg-id"), line,
                     Get("tvg-chno"), Get("tvg-country"), Get("catchup"), catchupDays));
                 attributes = null;
                 name = null;
@@ -68,6 +78,16 @@ public static partial class M3uParser
     }
 
     private static string Decode(string value) => WebUtility.HtmlDecode(value).Trim();
+
+    /// <summary>Detects VOD/series entries so live-only imports can exclude them.</summary>
+    private static bool IsVod(string? category, string url)
+    {
+        if (category is not null && VodLabelRegex().IsMatch(category)) return true;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || parsed.AbsolutePath.Length == 0) return false;
+        foreach (var segment in parsed.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            if (VodLabelRegex().IsMatch(segment)) return true;
+        return Path.GetExtension(parsed.AbsolutePath) is ".mp4" or ".mkv" or ".avi" or ".mov";
+    }
 
     private static string? NormalizeLanguage(string? value)
     {

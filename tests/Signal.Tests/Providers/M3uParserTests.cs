@@ -80,6 +80,34 @@ public sealed class M3uParserTests
     }
 
     [Fact]
+    public void ExcludesVodAndSeriesEntries()
+    {
+        const string playlist = """
+            #EXTM3U
+            #EXTINF:-1 group-title="UK News",BBC News HD
+            https://stream.example/live/1
+            #EXTINF:-1 group-title="VOD",Big Buck Bunny
+            https://stream.example/movie/big-buck-bunny
+            #EXTINF:-1 group-title="Movies",Some Movie
+            https://stream.example/film/some-movie.mp4
+            #EXTINF:-1 group-title="TV Shows",A Show
+            https://stream.example/series/a-show/ep1.mp4
+            #EXTINF:-1 group-title="US ★ SITCOMS",Another Sitcom
+            https://stream.example/another-sitcom
+            """;
+        var channel = Assert.Single(M3uParser.Parse(playlist));
+        Assert.Equal("BBC News HD", channel.OriginalName);
+    }
+
+    [Fact]
+    public void KeepsLiveEntriesWhoseUrlSegmentsDoNotIndicateVod()
+    {
+        const string playlist = "#EXTM3U\n#EXTINF:-1 group-title=\"UK Entertainment\",Drama Channel\nhttps://stream.example/live/drama-1080";
+        var channel = Assert.Single(M3uParser.Parse(playlist));
+        Assert.Equal("Drama Channel", channel.OriginalName);
+    }
+
+    [Fact]
     public void ReadsXmlTvGuideUrlFromM3uHeader()
     {
         var uri = M3uParser.ParseGuideUri("#EXTM3U url-tvg=\"https://guide.example/epg.xml.gz\" x-tvg-url=\"ignored\"");

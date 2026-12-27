@@ -28,6 +28,7 @@ public sealed class ProviderEpgCatalog(
     IDataProtectionProvider protection,
     IHttpClientFactory clients,
     IOptions<SportsOptions> options,
+    IConfiguration configuration,
     ILogger<ProviderEpgCatalog> logger) : IProviderEpgCatalog
 {
     public async Task<IReadOnlyList<ChannelProgramme>> GetSportsProgrammesAsync(
@@ -35,10 +36,17 @@ public sealed class ProviderEpgCatalog(
         DateTime toUtc,
         CancellationToken cancellationToken = default)
     {
-        var channels = await db.Channels
+        var eligible = db.Channels
             .AsNoTracking()
             .Include(channel => channel.Provider)
-            .Where(channel => channel.IsAvailable)
+            .Where(channel => channel.IsAvailable);
+        // Unowned providers are legacy shared data. When authentication is
+        // enabled they are hidden from every user and must never be queried,
+        // even for the shared sports catalogue.
+        if (configuration.GetValue<bool>("Authentication:Enabled"))
+            eligible = eligible.Where(channel => channel.Provider.OwnerUserId != null);
+
+        var channels = await eligible
             .Where(channel =>
                 (channel.Category != null && EF.Functions.Like(channel.Category, "%sport%")) ||
                 EF.Functions.Like(channel.Name, "%sport%") ||

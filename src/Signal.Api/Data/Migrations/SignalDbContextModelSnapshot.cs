@@ -192,6 +192,10 @@ namespace Signal.Api.Data.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("HouseholdOwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("INTEGER");
 
@@ -226,6 +230,8 @@ namespace Signal.Api.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("HouseholdOwnerUserId");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");
@@ -281,6 +287,56 @@ namespace Signal.Api.Data.Migrations
                     b.ToTable("AuthSessions");
                 });
 
+            modelBuilder.Entity("Signal.Api.Models.HouseholdInvite", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("AcceptedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("HouseholdOwnerUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InviterUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("HouseholdOwnerUserId", "Email");
+
+                    b.HasIndex("HouseholdOwnerUserId", "AcceptedAtUtc", "RevokedAtUtc");
+
+                    b.ToTable("HouseholdInvites");
+                });
+
             modelBuilder.Entity("Signal.Api.Models.IptvProvider", b =>
                 {
                     b.Property<int>("Id")
@@ -304,6 +360,10 @@ namespace Signal.Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ProtectedCredentials")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -316,6 +376,8 @@ namespace Signal.Api.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Name");
+
+                    b.HasIndex("OwnerUserId");
 
                     b.ToTable("Providers");
                 });
@@ -344,13 +406,7 @@ namespace Signal.Api.Data.Migrations
                     b.Property<bool>("IsAvailable")
                         .HasColumnType("INTEGER");
 
-                    b.Property<bool>("IsFavorite")
-                        .HasColumnType("INTEGER");
-
                     b.Property<string>("Language")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("LastSeenAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("LogoUrl")
@@ -364,12 +420,6 @@ namespace Signal.Api.Data.Migrations
                     b.Property<string>("OriginalName")
                         .IsRequired()
                         .HasMaxLength(500)
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("PlayCount")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime>("PlayedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ProtectedStreamUrl")
@@ -403,7 +453,7 @@ namespace Signal.Api.Data.Migrations
                     b.HasIndex("ProviderId", "SyncKey")
                         .IsUnique();
 
-                    b.HasIndex("IsAvailable", "Category", "IsFavorite", "Name");
+                    b.HasIndex("IsAvailable", "Category", "Name");
 
                     b.ToTable("Channels");
                 });
@@ -609,6 +659,36 @@ namespace Signal.Api.Data.Migrations
                     b.ToTable("Teams");
                 });
 
+            modelBuilder.Entity("Signal.Api.Models.UserChannelState", b =>
+                {
+                    b.Property<string>("WorkspaceId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ChannelId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsFavorite")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("LastSeenAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PlayCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("PlayedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("WorkspaceId", "ChannelId");
+
+                    b.HasIndex("ChannelId", "WorkspaceId");
+
+                    b.HasIndex("WorkspaceId", "IsFavorite");
+
+                    b.ToTable("UserChannelStates");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole", null)
@@ -713,6 +793,17 @@ namespace Signal.Api.Data.Migrations
                     b.Navigation("Competition");
 
                     b.Navigation("HomeTeam");
+                });
+
+            modelBuilder.Entity("Signal.Api.Models.UserChannelState", b =>
+                {
+                    b.HasOne("Signal.Api.Models.LiveChannel", "Channel")
+                        .WithMany()
+                        .HasForeignKey("ChannelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Channel");
                 });
 
             modelBuilder.Entity("Signal.Api.Models.Sports.Fixture", b =>

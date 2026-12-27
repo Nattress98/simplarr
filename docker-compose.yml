@@ -10,12 +10,28 @@ services:
       SIGNAL_DB_PATH: /data/signal.db
       Authentication__Enabled: ${Authentication__Enabled:-false}
       Authentication__LocalRegistrationEnabled: ${Authentication__LocalRegistrationEnabled:-false}
+      Authentication__RequireEmailVerification: ${Authentication__RequireEmailVerification:-false}
       SIGNAL_ADMIN_EMAIL: ${SIGNAL_ADMIN_EMAIL:-}
       SIGNAL_ADMIN_PASSWORD: ${SIGNAL_ADMIN_PASSWORD:-}
+      Email__Enabled: ${Email__Enabled:-false}
+      Email__PublicBaseUrl: ${Email__PublicBaseUrl:-}
+      Email__FromAddress: ${Email__FromAddress:-}
+      Email__FromName: ${Email__FromName:-Signal}
+      Email__SmtpHost: ${Email__SmtpHost:-}
+      Email__SmtpPort: ${Email__SmtpPort:-587}
+      Email__UseSsl: ${Email__UseSsl:-true}
+      Email__Username: ${Email__Username:-}
+      Email__Password: ${Email__Password:-}
+      ReverseProxy__TrustForwardedHeaders: ${ReverseProxy__TrustForwardedHeaders:-false}
       Sports__FootballDataApiKey: ${Sports__FootballDataApiKey:-}
+      Sports__FootballDataBaseUrl: ${Sports__FootballDataBaseUrl:-https://api.football-data.org}
       Sports__TheSportsDbEnabled: ${Sports__TheSportsDbEnabled:-true}
       Sports__TheSportsDbApiKey: ${Sports__TheSportsDbApiKey:-123}
       Sports__SyncIntervalHours: ${Sports__SyncIntervalHours:-6}
+      Sports__DaysAhead: ${Sports__DaysAhead:-7}
+      Sports__DaysBehind: ${Sports__DaysBehind:-1}
+      Sports__AutoMatchThreshold: ${Sports__AutoMatchThreshold:-90}
+      Sports__ProvisionalMatchThreshold: ${Sports__ProvisionalMatchThreshold:-75}
       Sports__BackgroundSyncEnabled: ${Sports__BackgroundSyncEnabled:-true}
       Sports__MaxEpgChannels: ${Sports__MaxEpgChannels:-0}
       Sports__EpgRequestConcurrency: ${Sports__EpgRequestConcurrency:-8}

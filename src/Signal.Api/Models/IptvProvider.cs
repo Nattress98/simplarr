@@ -5,6 +5,7 @@ public sealed class IptvProvider
     public int Id { get; set; }
     public string Name { get; set; } = "";
     public string Type { get; set; } = "";
+    public string? OwnerUserId { get; set; }
     public string ProtectedCredentials { get; set; } = "";
     public DateTime CreatedAtUtc { get; set; }
     public DateTime? LastTestedAtUtc { get; set; }

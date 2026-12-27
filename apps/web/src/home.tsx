@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { authFetch } from './auth'
 import './home.css'
 
 export type HomeChannel = {
@@ -48,7 +49,6 @@ type HomeFixture = {
 }
 
 type HomeDashboardProps = {
-  accessToken: string
   favoriteCategories: string[]
   followedTeams: HomeTeam[]
   followedSports: string[]
@@ -104,7 +104,7 @@ function Logo({ url, name, className }: { url: string | null; name: string; clas
 }
 
 function HomeDashboard({
-  accessToken, favoriteCategories, followedTeams, followedSports, reloadVersion, syncing,
+  favoriteCategories, followedTeams, followedSports, reloadVersion, syncing,
   onPlay, onOpenCategory, onOpenTeam, onOpenSport, onToggleFollow, onToggleSport, onSync,
 }: HomeDashboardProps) {
   const [channels, setChannels] = useState<HomeChannel[]>([])
@@ -118,7 +118,6 @@ function HomeDashboard({
   const [now, setNow] = useState(() => Date.now())
   const [recentlyWatchedError, setRecentlyWatchedError] = useState('')
 
-  const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
   const teamKey = followedTeams.map(team => team.id).join(',')
   const sportKey = followedSports.join(',')
   const categoryKey = favoriteCategories.join('\u0000')
@@ -136,7 +135,7 @@ function HomeDashboard({
       setLoading(true)
       setError('')
       try {
-        const favoritesResponse = await fetch('/api/v1/channels?favorites=true&pageSize=8', { headers, signal: controller.signal })
+        const favoritesResponse = await authFetch('/api/v1/channels?favorites=true&pageSize=8', { signal: controller.signal })
         if (!favoritesResponse.ok) throw new Error('Could not load favourite channels.')
         const favorites = (await favoritesResponse.json() as { items: HomeChannel[] }).items
         if (!active) return
@@ -145,7 +144,7 @@ function HomeDashboard({
         const categoryEntries = await Promise.all(categories.map(async category => {
           try {
             const params = new URLSearchParams({ category, pageSize: String(CATEGORY_CHANNELS) })
-            const response = await fetch(`/api/v1/channels?${params}`, { headers, signal: controller.signal })
+            const response = await authFetch(`/api/v1/channels?${params}`, { signal: controller.signal })
             if (!response.ok) return [category, [] as HomeChannel[]] as const
             const data = await response.json() as { items: HomeChannel[] }
             return [category, data.items.slice(0, CATEGORY_CHANNELS)] as const
@@ -162,7 +161,7 @@ function HomeDashboard({
 
         const epgEntries = await Promise.all([...unique.values()].slice(0, 24).map(async channel => {
           try {
-            const guide = await fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal })
+            const guide = await authFetch(`/api/v1/channels/${channel.id}/epg`, { signal: controller.signal })
             if (!guide.ok) return [channel.id, [] as EpgProgram[]] as const
             return [channel.id, await guide.json() as EpgProgram[]] as const
           } catch {
@@ -178,7 +177,7 @@ function HomeDashboard({
     }
     void load()
     return () => { active = false; controller.abort() }
-  }, [headers, reloadVersion, categoryKey])
+  }, [reloadVersion, categoryKey])
 
   useEffect(() => {
     if (followedTeams.length === 0) {
@@ -190,7 +189,7 @@ function HomeDashboard({
     const from = new Date().toISOString()
     Promise.all(followedTeams.slice(0, 12).map(async team => {
       try {
-        const response = await fetch(`/api/v1/sports/fixtures?teamId=${team.id}&from=${encodeURIComponent(from)}&pageSize=1`, { headers, signal: controller.signal })
+        const response = await authFetch(`/api/v1/sports/fixtures?teamId=${team.id}&from=${encodeURIComponent(from)}&pageSize=1`, { signal: controller.signal })
         if (!response.ok) return [team.id, null] as const
         const data = await response.json() as { items: HomeFixture[] }
         return [team.id, data.items[0] ?? null] as const
@@ -199,7 +198,7 @@ function HomeDashboard({
       }
     })).then(entries => { if (active) setTeamFixtures(Object.fromEntries(entries)) })
     return () => { active = false; controller.abort() }
-  }, [teamKey, headers])
+  }, [teamKey])
 
   useEffect(() => {
     if (followedSports.length === 0) {
@@ -212,7 +211,7 @@ function HomeDashboard({
     Promise.all(followedSports.slice(0, 8).map(async sport => {
       try {
         const params = new URLSearchParams({ sport, from, pageSize: '1' })
-        const response = await fetch(`/api/v1/sports/fixtures?${params}`, { headers, signal: controller.signal })
+        const response = await authFetch(`/api/v1/sports/fixtures?${params}`, { signal: controller.signal })
         if (!response.ok) return [sport, null] as const
         const data = await response.json() as { items: HomeFixture[] }
         return [sport, data.items[0] ?? null] as const
@@ -221,21 +220,21 @@ function HomeDashboard({
       }
     })).then(entries => { if (active) setSportEvents(Object.fromEntries(entries)) })
     return () => { active = false; controller.abort() }
-  }, [sportKey, headers])
+  }, [sportKey])
 
   useEffect(() => {
     const controller = new AbortController()
     let active = true
     const loadRecentlyWatched = async () => {
       try {
-        const response = await fetch('/api/v1/channels/recent/watched', { headers, signal: controller.signal })
+        const response = await authFetch('/api/v1/channels/recent/watched', { signal: controller.signal })
         if (!response.ok) throw new Error('Could not load recently watched channels.')
         const data = await response.json() as HomeChannel[]
         const channels = data.slice(0, 6)
         if (active) setRecentlyWatched(channels)
         const epgEntries = await Promise.all(channels.map(async channel => {
           try {
-            const guide = await fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal })
+            const guide = await authFetch(`/api/v1/channels/${channel.id}/epg`, { signal: controller.signal })
             if (!guide.ok) return [channel.id, [] as EpgProgram[]] as const
             return [channel.id, await guide.json() as EpgProgram[]] as const
           } catch {
@@ -251,7 +250,7 @@ function HomeDashboard({
     }
     void loadRecentlyWatched()
     return () => { active = false; controller.abort() }
-  }, [headers])
+  }, [reloadVersion])
 
   return <section className="home-dash" aria-label="Your favourites">
     <section className="dash-categories-section" aria-label="Favourite categories">

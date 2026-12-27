@@ -1,7 +1,9 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
 using Signal.Api.Endpoints;
 using Signal.Api.Models.Sports;
@@ -14,6 +16,21 @@ using Signal.Api.Services.Sports;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddMemoryCache();
+builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection(EmailOptions.SectionName));
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+builder.Services.AddOptions<ForwardedHeadersOptions>().Configure<IConfiguration>((options, configuration) =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    var trustForwardedHeaders = configuration.GetValue<bool>("ReverseProxy:TrustForwardedHeaders")
+        || string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_FORWARDEDHEADERS_ENABLED"), "true", StringComparison.OrdinalIgnoreCase);
+    if (trustForwardedHeaders)
+    {
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+    }
+    foreach (var proxy in configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [])
+        if (IPAddress.TryParse(proxy, out var address)) options.KnownProxies.Add(address);
+});
 var databasePath = builder.Configuration["Database:Path"] ?? builder.Configuration["SIGNAL_DB_PATH"] ?? Path.Combine(builder.Environment.ContentRootPath, "data", "signal.db");
 var databaseDirectory = Path.GetDirectoryName(databasePath);
 if (!string.IsNullOrEmpty(databaseDirectory)) Directory.CreateDirectory(databaseDirectory);
@@ -47,8 +64,11 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
 })
     .AddRoles<IdentityRole>()
+    .AddDefaultTokenProviders()
     .AddEntityFrameworkStores<SignalDbContext>()
     .AddSignInManager();
+builder.Services.AddOptions<IdentityOptions>().Configure<IConfiguration>((options, configuration) =>
+    options.SignIn.RequireConfirmedEmail = configuration.GetValue<bool>("Authentication:RequireEmailVerification"));
 builder.Services.AddScoped<AuthTokenService>();
 builder.Services.AddScoped<Signal.Api.Services.Providers.ProviderSyncService>();
 builder.Services.AddSingleton<FootballDataApi>();
@@ -60,17 +80,26 @@ builder.Services.AddScoped<SportsSyncService>();
 builder.Services.AddHostedService<SportsSyncBackgroundService>();
 builder.Services.AddAuthentication("SignalBearer")
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, AccessTokenAuthenticationHandler>("SignalBearer", _ => { });
-builder.Services.AddAuthorization(options =>
+builder.Services.AddAuthorization();
+builder.Services.AddOptions<Microsoft.AspNetCore.Authorization.AuthorizationOptions>().Configure<IConfiguration>((options, configuration) =>
 {
-    if (builder.Configuration.GetValue<bool>("Authentication:Enabled"))
+    if (configuration.GetValue<bool>("Authentication:Enabled"))
         options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
 });
-builder.Services.AddRateLimiter(options => options.AddPolicy("auth", context =>
-    RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true })));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true }));
+});
 var servesWebClient = Directory.Exists(Path.Combine(builder.Environment.ContentRootPath, "wwwroot"));
 var app = builder.Build();
+var authenticationEnabled = app.Configuration.GetValue<bool>("Authentication:Enabled");
+var requireEmailVerification = app.Configuration.GetValue<bool>("Authentication:RequireEmailVerification");
+var emailSettings = app.Configuration.GetSection(EmailOptions.SectionName).Get<EmailOptions>() ?? new EmailOptions();
+if (authenticationEnabled && requireEmailVerification) EmailConfiguration.ValidateForVerification(emailSettings);
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
 if (servesWebClient)
 {
@@ -89,7 +118,6 @@ await using (var scope = app.Services.CreateAsyncScope())
     foreach (var role in new[] { "User", "Administrator" })
         if (!await roleManager.RoleExistsAsync(role)) await roleManager.CreateAsync(new IdentityRole(role));
 
-    var authenticationEnabled = builder.Configuration.GetValue<bool>("Authentication:Enabled");
     var localRegistrationEnabled = builder.Configuration.GetValue<bool>("Authentication:LocalRegistrationEnabled");
     var installation = await db.Installation.SingleOrDefaultAsync();
     if (installation is null)
@@ -129,6 +157,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     installation.InitialAdminCreated = (await userManager.GetUsersInRoleAsync("Administrator")).Count > 0;
     await db.SaveChangesAsync();
 }
+app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -144,14 +173,15 @@ app.MapGet("/api/v1/installation", async (SignalDbContext db, CancellationToken 
         name = installation.Name,
         authenticationEnabled = installation.AuthenticationEnabled,
         localRegistrationEnabled = installation.LocalRegistrationEnabled,
-        initialAdminSetupRequired = installation.AuthenticationEnabled && !installation.InitialAdminCreated
+        initialAdminSetupRequired = installation.AuthenticationEnabled && !installation.InitialAdminCreated,
+        emailVerificationRequired = requireEmailVerification
     });
 }).AllowAnonymous();
 app.MapAuthEndpoints();
-app.MapProviderEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
-app.MapChannelEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
-app.MapSportsEndpoints(builder.Configuration.GetValue<bool>("Authentication:Enabled"));
-if (servesWebClient) app.MapFallbackToFile("index.html");
+app.MapProviderEndpoints(authenticationEnabled);
+app.MapChannelEndpoints(authenticationEnabled);
+app.MapSportsEndpoints(authenticationEnabled);
+if (servesWebClient) app.MapFallbackToFile("index.html").AllowAnonymous();
 app.Run();
 
 public partial class Program;

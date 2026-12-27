@@ -4,12 +4,14 @@ Signal is a self-hostable IPTV discovery platform. Its first usable slice connec
 
 ## Current slice
 
-- ASP.NET Core 10 API with `/api/v1/health`, `/api/v1/installation`, development OpenAPI, and optional local Identity authentication.
+- ASP.NET Core 10 API with `/api/v1/health`, `/api/v1/installation`, development OpenAPI, and optional local Identity authentication with email verification and password reset.
+- Per-user workspaces when authentication is enabled: each user manages their own IPTV providers, channels, favourites and watch history. Administrators handle installation-level tasks without seeing other users' provider data.
+- Households: the household owner invites people by email; invitees set a password, get their own favourites and history, and share the owner's TV providers. The top-right Accounts page manages the profile, sign out, household invites/members, providers, and delete-my-details.
 - Common live-channel model, M3U parser for channel number, country, language and catch-up metadata, and Xtream live categories/streams client with stream-format metadata.
 - Provider add, edit, remove, list, and connection-test API endpoints, plus a web form that previews channel metadata before saving.
 - Provider credentials encrypted with ASP.NET Core Data Protection; channel stream URLs and submitted secrets are excluded from provider-test responses and outgoing HTTP logs.
-- xUnit parser/client and provider API tests, opt-in live-provider checks, and authentication integration tests.
-- Football fixtures from football-data.org, EPG-derived broadcast matching with configurable confidence thresholds, a sports API, and a sports-first web page.
+- xUnit parser/client and provider API tests, opt-in live-provider checks, and authentication/isolation integration tests.
+- Football fixtures from football-data.org, cached once per installation, with per-user broadcast matching against each user's own channels, configurable confidence thresholds, a sports API, and a sports-first web page.
 
 ## Run the API
 
@@ -58,6 +60,26 @@ Open `http://localhost:8080`. The single image serves the React app and API; SQL
 
 `.env` is read by Docker Compose only. Use the double-underscore form for nested settings (for example `Sports__FootballDataApiKey`) so Compose passes them to the container and ASP.NET Core maps them to configuration keys; single underscores do not bind. When running `dotnet run` directly, set the same names in your shell instead.
 
+### Hosted multi-user deployment
+
+`docker-compose.hosted.yml` is a generic multi-user sample that mirrors `docker-compose.yml` (same image/build, ports, named `signal-data` volume at `/data`, restart policy, healthcheck, and environment keys) with hosted-safe defaults: authentication and local registration forced on, forwarded-header trust forced on, and email verification/SMTP delivery enabled by default.
+
+Copy `.env.example` to `.env` (or pass another env file with `--env-file`), fill in the SMTP and deployment settings, then start it like the regular compose file:
+
+```powershell
+docker compose -f docker-compose.hosted.yml up -d --build
+```
+
+If you use a differently named env file:
+
+```powershell
+docker compose --env-file .env.prod -f docker-compose.hosted.yml up -d --build
+```
+
+The hosted compose file forces `Authentication__Enabled=true`, `Authentication__LocalRegistrationEnabled=true`, and `ReverseProxy__TrustForwardedHeaders=true`, and defaults `Authentication__RequireEmailVerification=true` (set `Authentication__RequireEmailVerification=false` in the env file only if you intentionally want unverified local signups). Email verification and password-reset links use `Email__PublicBaseUrl`; SMTP delivery needs `Email__Enabled=true`, `Email__FromAddress`, `Email__SmtpHost`, and normally `Email__SmtpPort`, `Email__UseSsl`, `Email__Username`, and `Email__Password`. Email verification refuses to start if the SMTP/public URL settings are incomplete. Add a reverse-proxy network via an override file only if a proxy container needs to share a Docker network with Signal; it is not required for standalone runs.
+
+Reverse proxies must forward the client address (`X-Forwarded-For`) and scheme (`X-Forwarded-Proto`). With `ReverseProxy__TrustForwardedHeaders=true` Signal trusts those headers from the proxy; alternatively set `ReverseProxy__KnownProxies__0`, `ReverseProxy__KnownProxies__1`, ... to the proxy addresses instead of trusting every upstream. If the proxy is another container on the same host, publish the Signal port on localhost or attach both containers to a shared Docker network with a Compose override file. `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` is also recognised. Forwarded addresses are what the per-client auth rate limiter (10 requests per minute per address, returning HTTP 429 when exceeded) partitions on.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `main`, `v*` tags, and manual dispatch. The test job restores the API, runs `dotnet test`, builds the web client, and validates `docker-compose.yml`. The image job then builds `Dockerfile` with Buildx layer caching and, for every run except pull requests, pushes to GitHub Container Registry:
@@ -74,7 +96,7 @@ $env:CR_PAT | docker login ghcr.io -u Nattress98 --password-stdin
 
 ## Local authentication
 
-Authentication and local registration are off by default. The API exposes registration, login, refresh, logout, current-user, password-change, and administrator-only user-list endpoints under `/api/v1/auth`. Identity hashes passwords; Signal stores only hashes of short-lived access tokens and rotating refresh tokens. Revoking a session invalidates its access and refresh tokens.
+Authentication and local registration are off by default. The API exposes registration, login, refresh, logout, current-user, password-change, email-verification resend, forgot-password, reset-password, household/invite management, delete-account, and administrator-only user-list endpoints under `/api/v1/auth`. Identity hashes passwords; Signal stores only hashes of short-lived access tokens and rotating refresh tokens. Revoking a session invalidates its access and refresh tokens. The browser keeps a single persisted session and refreshes its access token automatically, so token rotation does not restart playback.
 
 To enable authentication in a local PowerShell session:
 
@@ -84,15 +106,27 @@ $env:Authentication__LocalRegistrationEnabled = 'false'
 dotnet run --project src/Signal.Api
 ```
 
-The first account registered at `/api/v1/auth/register` becomes the administrator, even while local registration is disabled. Signal records that one-time setup so concurrent signups cannot claim multiple administrator accounts. Later registrations are blocked unless `Authentication__LocalRegistrationEnabled` is `true`; those accounts receive the regular user role. The first password must satisfy the Identity policy (12 characters, with uppercase, lowercase, number, and symbol).
+The first account registered at `/api/v1/auth/register` (or through the web UI) becomes the administrator, even while local registration is disabled. Signal records that one-time setup so concurrent signups cannot claim multiple administrator accounts. Later registrations are blocked unless `Authentication__LocalRegistrationEnabled` is `true`; those accounts receive the regular user role. The first password must satisfy the Identity policy (12 characters, with uppercase, lowercase, number, and symbol).
 
-Use the same two environment settings before running the Docker Compose command. For unattended deployments, `SIGNAL_ADMIN_EMAIL` and `SIGNAL_ADMIN_PASSWORD` remain an optional administrator bootstrap path; keep those values in your secret manager or process environment, not in source control.
+Set `Authentication__RequireEmailVerification=true` together with `Email__Enabled=true`, `Email__PublicBaseUrl`, `Email__FromAddress`, and `Email__SmtpHost` (plus port/TLS/credentials as needed) to require email verification for new signups. Verification emails link to `Email__PublicBaseUrl` with `?verifyEmail=...&verifyToken=...`; unverified users cannot sign in and receive HTTP 403 with `code: "email_not_verified"`, and can request a new link. Password-reset emails link with `?resetEmail=...&resetToken=...`; resetting a password revokes all of that user's sessions. When email verification is off, forgot-password still needs `Email__Enabled=true`.
+
+With authentication enabled, every user gets an isolated workspace keyed by their user id. Each signed-in user can create, test, sync, edit, and delete their own providers; the administrator role is installation-level (user list and sports fixture sync) and does not grant access to other users' provider credentials, channels, favourites, or history. When authentication is disabled, Signal uses the explicit `shared` workspace for the single local installation. Providers created before authentication was enabled have no owner (`OwnerUserId = null`); they remain in the shared workspace, stay hidden from authenticated users, and are never automatically claimed by the first registered account or processed by shared sports EPG lookups.
+
+### Households, the Accounts page, and deleting your details
+
+The top-right **Accounts** link opens a page that manages your profile (with sign out), your household, your TV providers, and **Delete my details**.
+
+- **Household invites** — the household owner invites someone by email (`POST /api/v1/auth/invites`). The invitee receives a link with `?inviteEmail=...&inviteToken=...` that opens a "set your password" form (`POST /api/v1/auth/accept-invite`); accepting creates an email-confirmed account linked to the inviter's household. Invited members see and play the owner's providers but keep their own favourites and watched history. Owners can revoke pending invites and remove members; members cannot manage providers. Invite tokens are stored hashed, single-use, and expire after 7 days.
+- **Delete my details** — confirm with your password and a checkbox (`POST /api/v1/auth/delete-account`). It removes your account, your providers, channel states, and sessions, and detaches the household members you invited. The last administrator account cannot be deleted.
+- **Logout** — the Accounts page signs you out and revokes the session's refresh token.
+
+Use the same environment settings before running the Docker Compose command. For unattended deployments, `SIGNAL_ADMIN_EMAIL` and `SIGNAL_ADMIN_PASSWORD` remain an optional administrator bootstrap path; keep those values in your secret manager or process environment, not in source control.
 
 ## Add an IPTV provider
 
-Open the web app and choose **Add provider**. For M3U, enter the full playlist URL. For Xtream, enter the server URL, username, and password. Choose **Test connection** to preview up to five channel names and categories; save is enabled only after a successful test. Saved credentials are encrypted in SQLite and never returned by the provider API. Do not include stream URLs in bug reports or logs.
+Open the web app, open the **Accounts** page from the top-right link, and choose **Add provider**. For M3U, enter the full playlist URL. For Xtream, enter the server URL, username, and password. Choose **Test connection** to preview up to five channel names and categories; save is enabled only after a successful test. Saved credentials are encrypted in SQLite and never returned by the provider API. Do not include stream URLs in bug reports or logs.
 
-When authentication is enabled, sign in as the initial administrator to manage providers. With authentication disabled, the instance uses the local shared-workspace model.
+When authentication is enabled, every signed-in user adds and manages their own providers and sees only their own channels, favourites, and history; the administrator does not see other users' providers. Household members share the owner's providers and can test them, but only the household owner adds, edits, or removes provider connections. With authentication disabled, the instance uses the local shared-workspace model.
 
 ## Sports fixtures and broadcasts
 
@@ -103,7 +137,7 @@ $env:Sports__FootballDataApiKey = 'your-football-data-token'
 dotnet run --project src/Signal.Api
 ```
 
-Fixtures synchronise in the background every `Sports__SyncIntervalHours` hours (default 6). The Sports page also exposes **Sync fixtures**, which calls `POST /api/v1/sports/sync` for the selected day (`{ "date": "YYYY-MM-DD" }`); without a body the configured window is used. Without a key the endpoint returns `providerConfigured: false` and the page stays empty; no demo fixtures are injected.
+Fixtures, competitions, and teams are cached once per hosted installation and synchronised in the background every `Sports__SyncIntervalHours` hours (default 6). When authentication is enabled, the administrator-only Sports page button calls `POST /api/v1/sports/sync` for the selected day (`{ "date": "YYYY-MM-DD" }`); without a body the configured window is used. Without a key the endpoint returns `providerConfigured: false` and the page stays empty; no demo fixtures are injected. Broadcast listings are filtered to the signed-in user's own channels, and favourite/history flags in those listings belong to that user.
 
 Broadcast matching uses the approved weighting for home team (30), away team (30), timing (20), competition (10) and football context (10). Programmes scoring at least `Sports__ProvisionalMatchThreshold` (75) are stored; scores below `Sports__AutoMatchThreshold` (90) are marked as provisional in API responses and the UI. Every matching channel is returned and listed, ordered by confidence and then stream quality.
 
@@ -116,9 +150,9 @@ Sports endpoints under `/api/v1/sports`:
 - `GET /fixtures`, `GET /fixtures/live` and `GET /fixtures/{id}`
 - `GET /fixtures/{id}/broadcasts`
 - `GET /search?q=...`
-- `POST /sync`
+- `POST /sync` (administrator-only when authentication is enabled)
 
-Sports tables store channel references and programme metadata, never stream URLs. Playback still resolves through `GET /api/v1/channels/{id}/play`, so credentials are not copied into fixture or broadcast responses.
+Broadcast matching links fixtures to channels in each user's own providers; endpoint responses only include broadcasts whose channel belongs to the requesting user. Sports tables store channel references and programme metadata, never stream URLs. Playback still resolves through `GET /api/v1/channels/{id}/play`, so credentials are not copied into fixture or broadcast responses.
 
 ## Run parser and API tests
 

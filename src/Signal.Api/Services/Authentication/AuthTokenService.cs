@@ -75,6 +75,7 @@ public sealed class AuthTokenService(SignalDbContext db)
     }
 
     public static string Hash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+    public static string CreateOpaqueToken() => NewToken();
     private static string NewToken() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(48));
 }
 

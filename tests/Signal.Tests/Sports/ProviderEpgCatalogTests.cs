@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Signal.Api.Data;
@@ -63,6 +64,7 @@ public sealed class ProviderEpgCatalogTests
                 protection,
                 new StubHttpClientFactory(http),
                 Options.Create(new SportsOptions()),
+                new ConfigurationBuilder().Build(),
                 NullLogger<ProviderEpgCatalog>.Instance);
 
             var programmes = await catalog.GetSportsProgrammesAsync(
@@ -96,8 +98,7 @@ public sealed class ProviderEpgCatalogTests
         EpgChannelId = epgChannelId,
         SearchText = name.ToLowerInvariant(),
         ProtectedStreamUrl = "unused",
-        IsAvailable = true,
-        LastSeenAtUtc = DateTime.UtcNow
+        IsAvailable = true
     };
 
     private sealed class StubHttpClientFactory(HttpClient client) : IHttpClientFactory

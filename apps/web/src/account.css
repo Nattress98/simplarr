@@ -1,0 +1,55 @@
+/* Accounts page: topbar account link, profile/household/providers/danger panels.
+   Loaded after App.css, auth.css and providers.css so these overrides win. */
+.account-link{margin-left:auto;display:flex;align-items:center;gap:9px;border:1px solid #ffffff18;border-radius:20px;padding:5px 13px 5px 5px;font-size:11px;color:#bbb9c0;text-decoration:none;transition:color .15s,border-color .15s}
+.account-link:hover{color:#fff}
+.account-link.active{color:#fff;border-color:#ef334055}
+.account-link-mark{width:26px;height:26px;display:grid;place-items:center;border-radius:50%;background:#2b2b30;color:#f2f0f4;font:700 12px Manrope,sans-serif}
+.account-link:focus-visible,.danger-button:focus-visible{outline:2px solid #ef535d;outline-offset:2px}
+
+.account-page{display:grid;gap:18px;padding:44px 0 64px;max-width:760px}
+.account-panel{border:1px solid #ffffff18;border-radius:11px;background:linear-gradient(145deg,#161619,#111114);padding:22px 24px}
+.account-panel-heading{margin-bottom:12px}
+.account-panel-heading .eyebrow{color:#e0565e;margin-bottom:7px}
+.account-panel-heading h2{font:600 20px/1.2 Manrope,sans-serif;letter-spacing:-.03em;margin:0}
+.account-panel-note{color:#918f96;font-size:12px;line-height:1.65;margin:0 0 14px}
+.account-panel-note strong{color:#d6d4d9}
+.account-panel-actions{display:flex;justify-content:flex-start}
+.account-panel-actions .secondary-button{cursor:pointer}
+.account-panel .provider-section-heading{margin-bottom:14px}
+.account-panel .provider-section-heading h2{font:600 20px/1.2 Manrope,sans-serif;letter-spacing:-.03em;margin:0}
+
+.account-inline-form{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;margin-top:14px}
+.account-inline-form label{display:grid;gap:7px;flex:1 1 220px;color:#c9c7cd;font-size:11px;font-weight:600}
+.account-inline-form input{width:100%;height:40px;border:1px solid #ffffff22;border-radius:6px;background:#0c0c0f;color:#f6f4f5;padding:0 11px;outline:none;font:12px 'DM Sans',sans-serif}
+.account-inline-form input:focus{border-color:#ef535d;box-shadow:0 0 0 3px #ef334022}
+.account-inline-form .primary-button{cursor:pointer;margin-top:21px}
+.account-inline-form .primary-button:disabled{opacity:.6;cursor:wait}
+
+.household-list{list-style:none;padding:0;margin:0 0 6px;display:grid;gap:8px}
+.household-list li{display:flex;align-items:center;gap:12px;border:1px solid #ffffff14;border-radius:7px;background:#141417;padding:10px 14px;font-size:12px;color:#e6e4e9}
+.household-list li>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.household-list li small{color:#87858d;font-size:10px}
+.household-list .text-button{margin:0;flex-shrink:0}
+.household-invites{margin-bottom:6px}
+.household-invites li{opacity:.85}
+.household-badge{font-size:9px;font-weight:700;letter-spacing:.1em;color:#f16a70;background:#ef535d18;border-radius:4px;padding:5px 7px;flex-shrink:0}
+
+.account-danger-panel{border-color:#ef334028}
+.account-delete-form{display:grid;gap:13px;max-width:420px}
+.account-delete-form label{display:grid;gap:7px;color:#c9c7cd;font-size:11px;font-weight:600}
+.account-delete-form input[type=password]{width:100%;height:40px;border:1px solid #ffffff22;border-radius:6px;background:#0c0c0f;color:#f6f4f5;padding:0 11px;outline:none;font:12px 'DM Sans',sans-serif}
+.account-delete-form input[type=password]:focus{border-color:#ef535d;box-shadow:0 0 0 3px #ef334022}
+.account-checkbox{display:flex;align-items:center;gap:9px;font-weight:400 !important;font-size:11px !important;color:#918f96 !important}
+.account-checkbox input{width:15px;height:15px;accent-color:#ef3340}
+.danger-button{display:inline-flex;align-items:center;gap:26px;justify-self:start;border:1px solid #ef334066;border-radius:7px;background:#ef334014;color:#ff858c;padding:12px 16px;font-size:12px;font-weight:700;cursor:pointer}
+.danger-button:hover{background:#ef334026;color:#ffa7ad}
+.danger-button:disabled{opacity:.5;cursor:default}
+
+.auth-form input[readonly]{color:#918f96;background:#101013;cursor:default}
+
+@media(max-width:760px){
+  .account-link{padding:5px}
+  .account-link-text{display:none}
+  .account-page{padding-top:28px}
+  .account-panel{padding:18px 16px}
+}

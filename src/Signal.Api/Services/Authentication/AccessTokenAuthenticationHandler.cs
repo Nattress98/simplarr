@@ -37,6 +37,7 @@ public sealed class AccessTokenAuthenticationHandler(
             new(ClaimTypes.NameIdentifier, user.Id),
             new(ClaimTypes.Name, user.UserName ?? user.Email ?? user.Id),
             new(ClaimTypes.Email, user.Email ?? ""),
+            new(WorkspaceContext.ProviderOwnerClaim, WorkspaceContext.ProviderOwnerForUser(user)),
             new("session_id", session.Id.ToString("D"))
         };
         foreach (var role in await userManager.GetRolesAsync(user)) claims.Add(new Claim(ClaimTypes.Role, role));

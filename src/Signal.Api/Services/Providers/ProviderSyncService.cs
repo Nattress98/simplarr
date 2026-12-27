@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Signal.Api.Data;
 using Signal.Api.Models;
+using Signal.Api.Services.Authentication;
 
 namespace Signal.Api.Services.Providers;
 
@@ -18,9 +19,10 @@ public sealed class ProviderSyncService(
 {
     private static readonly Regex QualityRegex = new(@"\b(4K|UHD|FHD|HD|SD)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    public async Task<ProviderSyncResult?> SyncAsync(int providerId, CancellationToken cancellationToken)
+    public async Task<ProviderSyncResult?> SyncAsync(int providerId, string? ownerUserId, CancellationToken cancellationToken)
     {
-        var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == providerId, cancellationToken);
+        var provider = await db.Providers.SingleOrDefaultAsync(
+            item => item.Id == providerId && item.OwnerUserId == ownerUserId, cancellationToken);
         if (provider is null) return null;
 
         var credentials = JsonSerializer.Deserialize<ProviderCredentials>(
@@ -65,13 +67,13 @@ public sealed class ProviderSyncService(
             target.SearchText = ChannelSearch.Normalize(string.Join(' ', new[] { target.Name, target.OriginalName, target.Category, target.ChannelNumber, provider.Name }.Where(value => !string.IsNullOrWhiteSpace(value))));
             target.ProtectedStreamUrl = streamProtector.Protect(source.StreamUrl);
             target.IsAvailable = true;
-            target.LastSeenAtUtc = now;
         }
 
         provider.LastSyncedAtUtc = now;
         provider.LastChannelCount = incoming.Count;
         await db.SaveChangesAsync(cancellationToken);
-        cache.Remove("channels:facets");
+        cache.Remove($"channels:facets:{WorkspaceContext.WorkspaceForOwner(provider.OwnerUserId)}");
+
         return new ProviderSyncResult(provider.Id, incoming.Count, added, updated, now);
     }
 

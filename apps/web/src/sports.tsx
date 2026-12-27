@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { authFetch } from './auth'
+import { readScopedString, readScopedStrings, writeScopedJson, writeScopedString } from './userStorage'
 import './sports.css'
 
 export type TeamSummary = {
@@ -109,23 +111,6 @@ function daySubLabel(key: string) {
 function formatTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '--:--' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
-function readStoredStrings(key: string): string[] {
-  try {
-    const stored = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown
-    return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function readStoredString(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? ''
-  } catch {
-    return ''
-  }
 }
 
 function statusClass(status: string) {
@@ -401,10 +386,12 @@ function SmartMultiSelect({ label, noun, selected, placeholder, options, onToggl
 }
 
 function SportPage({
-  accessToken, onPlay, followedTeams, onToggleFollow, followedSports, onToggleSport,
+  isAdmin, storageScope, favoriteCategories, onPlay, followedTeams, onToggleFollow, followedSports, onToggleSport,
   initialTeam = '', initialSport = ''
 }: {
-  accessToken: string
+  isAdmin: boolean
+  storageScope: string | null
+  favoriteCategories: string[]
   onPlay: (broadcast: SportsBroadcast) => void
   followedTeams: TeamSummary[]
   onToggleFollow: (team: TeamSummary) => void
@@ -419,27 +406,18 @@ function SportPage({
   const [error, setError] = useState('')
   const [reloadVersion, setReloadVersion] = useState(0)
 
-  const [selectedCompetitions, setSelectedCompetitions] = useState<string[]>(() => readStoredStrings('signal.sportsCompetitions'))
-  const [team, setTeam] = useState(() => initialTeam || readStoredString('signal.sportsTeam'))
-  const [selectedSports, setSelectedSports] = useState<string[]>(() => initialSport ? [initialSport] : readStoredStrings('signal.sportsSports'))
-  const [language, setLanguage] = useState(() => readStoredString('signal.sportsLanguage'))
-  const [quality, setQuality] = useState(() => readStoredString('signal.sportsQuality'))
+  const [selectedCompetitions, setSelectedCompetitions] = useState<string[]>(() => readScopedStrings('signal.sportsCompetitions', storageScope))
+  const [team, setTeam] = useState(() => initialTeam || readScopedString('signal.sportsTeam', storageScope))
+  const [selectedSports, setSelectedSports] = useState<string[]>(() => initialSport ? [initialSport] : readScopedStrings('signal.sportsSports', storageScope))
+  const [language, setLanguage] = useState(() => readScopedString('signal.sportsLanguage', storageScope))
+  const [quality, setQuality] = useState(() => readScopedString('signal.sportsQuality', storageScope))
   const [now, setNow] = useState(() => Date.now())
 
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
   const [syncError, setSyncError] = useState('')
   const [expandedFixtures, setExpandedFixtures] = useState<Set<number>>(() => new Set())
-  const favoriteCategories = useMemo(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('signal.favoriteCategories') ?? '[]') as unknown
-      return new Set(Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : [])
-    } catch {
-      return new Set<string>()
-    }
-  }, [page.items])
-
-  const headers = useMemo(() => accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined, [accessToken])
+  const favoriteCategorySet = useMemo(() => new Set(favoriteCategories), [favoriteCategories])
 
   const sportKey = selectedSports.join(',')
   const competitionKey = selectedCompetitions.join(',')
@@ -454,11 +432,11 @@ function SportPage({
       .map(competition => ({ value: String(competition.id), label: competition.name }))
   }, [page.competitions, selectedSports])
 
-  useEffect(() => { localStorage.setItem('signal.sportsCompetitions', JSON.stringify(selectedCompetitions)) }, [selectedCompetitions])
-  useEffect(() => { localStorage.setItem('signal.sportsSports', JSON.stringify(selectedSports)) }, [selectedSports])
-  useEffect(() => { localStorage.setItem('signal.sportsTeam', team) }, [team])
-  useEffect(() => { localStorage.setItem('signal.sportsLanguage', language) }, [language])
-  useEffect(() => { localStorage.setItem('signal.sportsQuality', quality) }, [quality])
+  useEffect(() => { writeScopedJson('signal.sportsCompetitions', storageScope, selectedCompetitions) }, [selectedCompetitions, storageScope])
+  useEffect(() => { writeScopedJson('signal.sportsSports', storageScope, selectedSports) }, [selectedSports, storageScope])
+  useEffect(() => { writeScopedString('signal.sportsTeam', storageScope, team) }, [team, storageScope])
+  useEffect(() => { writeScopedString('signal.sportsLanguage', storageScope, language) }, [language, storageScope])
+  useEffect(() => { writeScopedString('signal.sportsQuality', storageScope, quality) }, [quality, storageScope])
 
   // Drop remembered competitions that are no longer available for the chosen sports.
   useEffect(() => {
@@ -482,7 +460,7 @@ function SportPage({
       if (language) params.set('language', language)
       if (quality) params.set('quality', quality)
       try {
-        const response = await fetch(`/api/v1/sports/fixtures?${params}`, { headers, signal: controller.signal })
+        const response = await authFetch(`/api/v1/sports/fixtures?${params}`, { signal: controller.signal })
         if (!response.ok) throw new Error('Could not load fixtures.')
         const data = await response.json() as FixturePage
         if (!controller.signal.aborted) setPage(data)
@@ -494,7 +472,7 @@ function SportPage({
       }
     }, team ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [day, competitionKey, team, sportKey, language, quality, headers, reloadVersion])
+  }, [day, competitionKey, team, sportKey, language, quality, reloadVersion])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000)
@@ -522,9 +500,9 @@ function SportPage({
     setSyncMessage('')
     setSyncError('')
     try {
-      const response = await fetch('/api/v1/sports/sync', {
+      const response = await authFetch('/api/v1/sports/sync', {
         method: 'POST',
-        headers: { ...(headers ?? {}), 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: day })
       })
       if (!response.ok) {
@@ -591,9 +569,9 @@ function SportPage({
           <h1>What's on {isToday ? 'today' : dayLabel(day).toLocaleLowerCase()}.</h1>
           <p className="sport-subtitle">Football, golf, motorsport and more, matched to your provider EPG so the channels listed are the ones actually showing it.</p>
         </div>
-        <button type="button" className="sport-sync" onClick={() => void sync()} disabled={syncing}>
+        {isAdmin && <button type="button" className="sport-sync" onClick={() => void sync()} disabled={syncing}>
           {syncing ? 'Syncing…' : 'Sync fixtures'} <span aria-hidden="true">↻</span>
-        </button>
+        </button>}
       </header>
 
       <div className="sport-daybar" aria-label="Choose a day">
@@ -661,9 +639,9 @@ function SportPage({
 
       {!loading && !error && page.totalCount === 0 && <div className="sport-empty">
         <strong>No matches {isToday ? 'today' : `on ${dayLabel(day).toLocaleLowerCase()}`}</strong>
-        <span>{filtersActive ? 'Clear the filters or try another day.' : 'Sync this day to import fixtures, or pick another day from the calendar.'}</span>
+        <span>{filtersActive ? 'Clear the filters or try another day.' : isAdmin ? 'Sync this day to import fixtures, or pick another day from the calendar.' : 'Pick another day from the calendar, or check back later.'}</span>
         <div className="sport-empty-actions">
-          <button type="button" className="sport-cta" onClick={() => void sync()} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync this day'}</button>
+          {isAdmin && <button type="button" className="sport-cta" onClick={() => void sync()} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync this day'}</button>}
           {!isToday && <button type="button" className="sport-cta ghost" onClick={() => setDay(today)}>Back to today</button>}
         </div>
       </div>}
@@ -740,7 +718,7 @@ function SportPage({
                     <BroadcastList
                       broadcasts={fixture.broadcasts}
                       expanded={expandedFixtures.has(fixture.id)}
-                      favoriteCategories={favoriteCategories}
+                      favoriteCategories={favoriteCategorySet}
                       showTimes={dateOnly}
                       onToggle={() => toggleFixture(fixture.id)}
                       onPlay={onPlay}

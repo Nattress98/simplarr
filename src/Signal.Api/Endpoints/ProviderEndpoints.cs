@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Signal.Api.Data;
 using Signal.Api.Models;
+using Signal.Api.Services.Authentication;
 using Signal.Api.Services.Providers;
 
 namespace Signal.Api.Endpoints;
@@ -15,14 +16,21 @@ public static class ProviderEndpoints
         var group = endpoints.MapGroup("/api/v1/providers").WithTags("Providers");
         if (authenticationEnabled) group.RequireAuthorization();
 
-        group.MapGet("/", async (SignalDbContext db, CancellationToken cancellationToken) =>
-            Results.Ok(await db.Providers.AsNoTracking().OrderBy(provider => provider.Name)
-                .Select(provider => new ProviderSummary(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastSyncedAtUtc, provider.LastChannelCount))
-                .ToListAsync(cancellationToken)));
-
-        group.MapGet("/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        group.MapGet("/", async (HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
-            var provider = await db.Providers.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            return Results.Ok(await db.Providers.AsNoTracking()
+                .Where(provider => provider.OwnerUserId == owner)
+                .OrderBy(provider => provider.Name)
+                .Select(provider => new ProviderSummary(provider.Id, provider.Name, provider.Type, provider.CreatedAtUtc, provider.LastTestedAtUtc, provider.LastSyncedAtUtc, provider.LastChannelCount))
+                .ToListAsync(cancellationToken));
+        });
+
+        group.MapGet("/{id:int}", async (int id, HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
+        {
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var provider = await db.Providers.AsNoTracking()
+                .SingleOrDefaultAsync(item => item.Id == id && item.OwnerUserId == owner, cancellationToken);
             return provider is null ? Results.NotFound() : Results.Ok(ToSummary(provider));
         });
 
@@ -52,10 +60,12 @@ public static class ProviderEndpoints
             {
                 return Results.Problem("The provider response could not be read.", statusCode: StatusCodes.Status422UnprocessableEntity);
             }
-        }).RequireRateLimiting("auth").RequireAdminWhenEnabled(authenticationEnabled);
+        }).RequireRateLimiting("auth");
 
-        group.MapPost("/", async (CreateProviderRequest request, SignalDbContext db, IDataProtectionProvider protection, CancellationToken cancellationToken) =>
+        group.MapPost("/", async (CreateProviderRequest request, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, CancellationToken cancellationToken) =>
         {
+            if (authenticationEnabled && !IsHouseholdOwner(context))
+                return Results.Problem("Only the household owner can manage providers.", statusCode: StatusCodes.Status403Forbidden);
             if (!TryGetCredentials(request, out var type, out var credentials, out var error))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["provider"] = [error] });
             var name = request.Name?.Trim();
@@ -66,22 +76,26 @@ public static class ProviderEndpoints
             {
                 Name = name,
                 Type = type,
+                OwnerUserId = WorkspaceContext.ProviderOwner(context, authenticationEnabled),
                 ProtectedCredentials = protection.CreateProtector("Signal.ProviderCredentials.v1").Protect(JsonSerializer.Serialize(credentials)),
                 CreatedAtUtc = DateTime.UtcNow
             };
             db.Providers.Add(provider);
             await db.SaveChangesAsync(cancellationToken);
             return Results.Created($"/api/v1/providers/{provider.Id}", ToSummary(provider));
-        }).RequireAdminWhenEnabled(authenticationEnabled);
+        });
 
-        group.MapPut("/{id:int}", async (int id, CreateProviderRequest request, SignalDbContext db, IDataProtectionProvider protection, CancellationToken cancellationToken) =>
+        group.MapPut("/{id:int}", async (int id, CreateProviderRequest request, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, CancellationToken cancellationToken) =>
         {
+            if (authenticationEnabled && !IsHouseholdOwner(context))
+                return Results.Problem("Only the household owner can manage providers.", statusCode: StatusCodes.Status403Forbidden);
             if (!TryGetCredentials(request, out var type, out var credentials, out var error))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["provider"] = [error] });
             var name = request.Name?.Trim();
             if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["name"] = ["Name is required and must be at most 100 characters."] });
-            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id && item.OwnerUserId == owner, cancellationToken);
             if (provider is null) return Results.NotFound();
             provider.Name = name;
             provider.Type = type;
@@ -92,13 +106,14 @@ public static class ProviderEndpoints
             await db.Channels.Where(channel => channel.ProviderId == id).ExecuteUpdateAsync(update => update.SetProperty(channel => channel.IsAvailable, false), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             return Results.Ok(ToSummary(provider));
-        }).RequireAdminWhenEnabled(authenticationEnabled);
+        });
 
-        group.MapPost("/{id:int}/sync", async (int id, ProviderSyncService sync, CancellationToken cancellationToken) =>
+        group.MapPost("/{id:int}/sync", async (int id, HttpContext context, ProviderSyncService sync, CancellationToken cancellationToken) =>
         {
             try
             {
-                var result = await sync.SyncAsync(id, cancellationToken);
+                var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+                var result = await sync.SyncAsync(id, owner, cancellationToken);
                 return result is null ? Results.NotFound() : Results.Ok(result);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -117,11 +132,12 @@ public static class ProviderEndpoints
             {
                 return Results.Problem("The provider response could not be read.", statusCode: StatusCodes.Status422UnprocessableEntity);
             }
-        }).RequireRateLimiting("auth").RequireAdminWhenEnabled(authenticationEnabled);
+        }).RequireRateLimiting("auth");
 
-        group.MapPost("/{id:int}/test", async (int id, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients, CancellationToken cancellationToken) =>
+        group.MapPost("/{id:int}/test", async (int id, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients, CancellationToken cancellationToken) =>
         {
-            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id && item.OwnerUserId == owner, cancellationToken);
             if (provider is null) return Results.NotFound();
             var credentials = JsonSerializer.Deserialize<ProviderCredentials>(protection.CreateProtector("Signal.ProviderCredentials.v1").Unprotect(provider.ProtectedCredentials));
             if (credentials is null) return Results.Problem("Stored provider settings could not be read.", statusCode: StatusCodes.Status500InternalServerError);
@@ -151,20 +167,24 @@ public static class ProviderEndpoints
             }
         }).RequireRateLimiting("auth");
 
-        group.MapDelete("/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        group.MapDelete("/{id:int}", async (int id, HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
-            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            if (authenticationEnabled && !IsHouseholdOwner(context))
+                return Results.Problem("Only the household owner can manage providers.", statusCode: StatusCodes.Status403Forbidden);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var provider = await db.Providers.SingleOrDefaultAsync(item => item.Id == id && item.OwnerUserId == owner, cancellationToken);
             if (provider is null) return Results.NotFound();
             db.Providers.Remove(provider);
             await db.SaveChangesAsync(cancellationToken);
             return Results.NoContent();
-        }).RequireAdminWhenEnabled(authenticationEnabled);
+        });
 
         return group;
     }
 
-    private static RouteHandlerBuilder RequireAdminWhenEnabled(this RouteHandlerBuilder endpoint, bool enabled) =>
-        enabled ? endpoint.RequireAuthorization(policy => policy.RequireRole("Administrator")) : endpoint;
+    private static bool IsHouseholdOwner(HttpContext context) =>
+        WorkspaceContext.WorkspaceId(context, authenticationEnabled: true)
+            == WorkspaceContext.ProviderOwner(context, authenticationEnabled: true);
 
     private static bool TryGetCredentials(CreateProviderRequest request, out string type, out ProviderCredentials credentials, out string error)
     {

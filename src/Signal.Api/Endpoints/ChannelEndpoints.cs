@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using Signal.Api.Data;
 using Signal.Api.Models;
+using Signal.Api.Services.Authentication;
 using Signal.Api.Services.Providers;
 
 namespace Signal.Api.Endpoints;
@@ -18,12 +19,14 @@ public static class ChannelEndpoints
         group.MapGet("/", async (
             string? search, string? category, int? providerId, string? language, string? quality,
             bool? favorites, int? page, int? pageSize,
-            SignalDbContext db, IMemoryCache cache, CancellationToken cancellationToken) =>
+            HttpContext context, SignalDbContext db, IMemoryCache cache, CancellationToken cancellationToken) =>
         {
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var workspace = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
             var pageNumber = Math.Max(1, page ?? 1);
             var limit = Math.Clamp(pageSize ?? 48, 1, 100);
-            var available = db.Channels.AsNoTracking().Where(channel => channel.IsAvailable);
-            var facets = await cache.GetOrCreateAsync("channels:facets", async entry =>
+            var available = db.Channels.AsNoTracking().Where(channel => channel.IsAvailable && channel.Provider.OwnerUserId == owner);
+            var facets = await cache.GetOrCreateAsync($"channels:facets:{WorkspaceContext.WorkspaceForOwner(owner)}", async entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
                 var categories = await available.Where(channel => channel.Category != null).Select(channel => channel.Category!).Distinct().OrderBy(value => value).ToListAsync(cancellationToken);
@@ -46,75 +49,106 @@ public static class ChannelEndpoints
             if (providerId.HasValue) filtered = filtered.Where(channel => channel.ProviderId == providerId.Value);
             if (!string.IsNullOrWhiteSpace(language)) filtered = filtered.Where(channel => channel.Language == language);
             if (!string.IsNullOrWhiteSpace(quality)) filtered = filtered.Where(channel => channel.Quality == quality);
-            if (favorites == true) filtered = filtered.Where(channel => channel.IsFavorite);
+            if (favorites == true)
+                filtered = filtered.Where(channel => db.UserChannelStates.Any(state => state.WorkspaceId == workspace && state.ChannelId == channel.Id && state.IsFavorite));
 
             var totalCount = await filtered.CountAsync(cancellationToken);
-            var items = await filtered.OrderBy(channel => channel.Category).ThenByDescending(channel => channel.IsFavorite).ThenBy(channel => channel.Name)
+            var rows = await (from channel in filtered
+                              join saved in db.UserChannelStates.Where(state => state.WorkspaceId == workspace)
+                                  on channel.Id equals saved.ChannelId into states
+                              from state in states.DefaultIfEmpty()
+                              orderby channel.Category, (state != null && state.IsFavorite) descending, channel.Name
+                              select new { channel, providerName = channel.Provider.Name, state })
                 .Skip((pageNumber - 1) * limit).Take(limit)
-                .Select(channel => new LiveChannelSummary(
-                    channel.Id, channel.ProviderId, channel.Provider.Name, channel.Name, channel.OriginalName,
-                    channel.LogoUrl, channel.Category, channel.Language, channel.Country,
-                    channel.ChannelNumber, channel.Quality, channel.EpgChannelId, channel.IsFavorite, channel.LastSeenAtUtc, channel.PlayedAtUtc, channel.PlayCount))
                 .ToListAsync(cancellationToken);
+            var items = rows.Select(row => ToSummary(row.channel, row.providerName, row.state)).ToArray();
             return Results.Ok(new LiveChannelPage(items, totalCount, pageNumber, limit,
                 facets?.Categories ?? [], facets?.Languages ?? [], facets?.Qualities ?? []));
         });
 
-        group.MapGet("/{id:int}", async (int id, SignalDbContext db, CancellationToken cancellationToken) =>
+        group.MapGet("/{id:int}", async (int id, HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
-            var channel = await db.Channels.AsNoTracking().Where(item => item.Id == id && item.IsAvailable)
-                .Select(item => new LiveChannelSummary(
-                    item.Id, item.ProviderId, item.Provider.Name, item.Name, item.OriginalName,
-                    item.LogoUrl, item.Category, item.Language, item.Country,
-                    item.ChannelNumber, item.Quality, item.EpgChannelId, item.IsFavorite, item.LastSeenAtUtc, item.PlayedAtUtc, item.PlayCount))
-                .SingleOrDefaultAsync(cancellationToken);
-            return channel is null ? Results.NotFound() : Results.Ok(channel);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var workspace = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
+            var row = await (from channel in db.Channels.AsNoTracking()
+                                 .Where(item => item.Id == id && item.IsAvailable && item.Provider.OwnerUserId == owner)
+                             join saved in db.UserChannelStates.Where(state => state.WorkspaceId == workspace)
+                                 on channel.Id equals saved.ChannelId into states
+                             from state in states.DefaultIfEmpty()
+                             select new { channel, providerName = channel.Provider.Name, state }).SingleOrDefaultAsync(cancellationToken);
+            return row is null ? Results.NotFound() : Results.Ok(ToSummary(row.channel, row.providerName, row.state));
         });
 
         group.MapPut("/{id:int}/favorite", async (
-            int id, FavoriteChannelRequest request, SignalDbContext db, IMemoryCache cache, CancellationToken cancellationToken) =>
+            int id, FavoriteChannelRequest request, HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
-            var channel = await db.Channels.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var workspace = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
+            var channel = await db.Channels.SingleOrDefaultAsync(item => item.Id == id && item.Provider.OwnerUserId == owner, cancellationToken);
             if (channel is null) return Results.NotFound();
-            channel.IsFavorite = request.IsFavorite;
+            var state = await db.UserChannelStates.SingleOrDefaultAsync(
+                item => item.WorkspaceId == workspace && item.ChannelId == id, cancellationToken);
+            if (state is null)
+            {
+                if (!request.IsFavorite) return Results.Ok(new { channel.Id, IsFavorite = false });
+                state = new UserChannelState { WorkspaceId = workspace, ChannelId = id, IsFavorite = true };
+                db.UserChannelStates.Add(state);
+            }
+            else
+            {
+                state.IsFavorite = request.IsFavorite;
+            }
             await db.SaveChangesAsync(cancellationToken);
-            return Results.Ok(new { channel.Id, channel.IsFavorite });
+            return Results.Ok(new { channel.Id, state.IsFavorite });
         });
 
-        group.MapGet("/recent/watched", async (SignalDbContext db, CancellationToken cancellationToken) =>
+        group.MapGet("/recent/watched", async (HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
             const int maxChannels = 8;
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var workspace = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
             // Frequently watched channels come first; the most recently seen
             // breaks ties so never-played channels still fill the row.
-            var recentlyWatched = await db.Channels
-                .Where(channel => channel.IsAvailable)
-                .OrderByDescending(channel => channel.PlayCount)
-                .ThenByDescending(channel => channel.LastSeenAtUtc)
+            var rows = await (from channel in db.Channels.AsNoTracking()
+                                  .Where(item => item.IsAvailable && item.Provider.OwnerUserId == owner)
+                              join state in db.UserChannelStates.Where(item => item.WorkspaceId == workspace && item.PlayCount > 0)
+                                  on channel.Id equals state.ChannelId
+                              orderby state.PlayCount descending, state.LastSeenAtUtc descending
+                              select new { channel, providerName = channel.Provider.Name, state })
                 .Take(maxChannels)
-                .Select(channel => new LiveChannelSummary(
-                    channel.Id, channel.ProviderId, channel.Provider.Name, channel.Name, channel.OriginalName,
-                    channel.LogoUrl, channel.Category, channel.Language, channel.Country,
-                    channel.ChannelNumber, channel.Quality, channel.EpgChannelId, channel.IsFavorite, channel.LastSeenAtUtc, channel.PlayedAtUtc, channel.PlayCount))
                 .ToListAsync(cancellationToken);
-            return Results.Ok(recentlyWatched);
+            return Results.Ok(rows.Select(row => ToSummary(row.channel, row.providerName, row.state)).ToArray());
         });
 
-        group.MapPut("/{id:int}/played", async (int id, PlayedChannelRequest _, SignalDbContext db, CancellationToken cancellationToken) =>
+        group.MapPut("/{id:int}/played", async (int id, PlayedChannelRequest _, HttpContext context, SignalDbContext db, CancellationToken cancellationToken) =>
         {
-            var channel = await db.Channels.SingleOrDefaultAsync(item => item.Id == id && item.IsAvailable, cancellationToken);
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var workspace = WorkspaceContext.WorkspaceId(context, authenticationEnabled);
+            var channel = await db.Channels.SingleOrDefaultAsync(
+                item => item.Id == id && item.IsAvailable && item.Provider.OwnerUserId == owner, cancellationToken);
             if (channel is null) return Results.NotFound();
-            channel.LastSeenAtUtc = DateTime.UtcNow;
-            channel.PlayedAtUtc = DateTime.UtcNow;
-            channel.PlayCount++;
+            var state = await db.UserChannelStates.SingleOrDefaultAsync(
+                item => item.WorkspaceId == workspace && item.ChannelId == id, cancellationToken);
+            if (state is null)
+            {
+                state = new UserChannelState { WorkspaceId = workspace, ChannelId = id };
+                db.UserChannelStates.Add(state);
+            }
+            var now = DateTime.UtcNow;
+            state.LastSeenAtUtc = now;
+            state.PlayedAtUtc = now;
+            state.PlayCount++;
             await db.SaveChangesAsync(cancellationToken);
-            return Results.Ok(new { channel.Id, channel.LastSeenAtUtc, channel.PlayCount });
+            return Results.Ok(new { channel.Id, state.LastSeenAtUtc, state.PlayCount });
         });
 
         group.MapGet("/{id:int}/epg", async (
-            int id, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients,
+            int id, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, IHttpClientFactory clients,
             IMemoryCache cache, CancellationToken cancellationToken) =>
         {
-            var source = await db.Channels.AsNoTracking().Where(channel => channel.Id == id && channel.IsAvailable)
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
+            var source = await db.Channels.AsNoTracking()
+                .Where(channel => channel.Id == id && channel.IsAvailable && channel.Provider.OwnerUserId == owner)
                 .Select(channel => new { channel.Id, channel.ProviderId, channel.ExternalId, channel.EpgChannelId, channel.Provider.Type, channel.Provider.ProtectedCredentials })
                 .SingleOrDefaultAsync(cancellationToken);
             if (source is null) return Results.NotFound();
@@ -165,8 +199,9 @@ public static class ChannelEndpoints
         group.MapGet("/{id:int}/play", async (
             int id, HttpContext context, SignalDbContext db, IDataProtectionProvider protection, CancellationToken cancellationToken) =>
         {
+            var owner = WorkspaceContext.ProviderOwner(context, authenticationEnabled);
             var protectedUrl = await db.Channels.AsNoTracking()
-                .Where(channel => channel.Id == id && channel.IsAvailable)
+                .Where(channel => channel.Id == id && channel.IsAvailable && channel.Provider.OwnerUserId == owner)
                 .Select(channel => channel.ProtectedStreamUrl)
                 .SingleOrDefaultAsync(cancellationToken);
             if (protectedUrl is null) return Results.NotFound();
@@ -186,6 +221,12 @@ public static class ChannelEndpoints
 
         return group;
     }
+
+    private static LiveChannelSummary ToSummary(LiveChannel channel, string providerName, UserChannelState? state) => new(
+        channel.Id, channel.ProviderId, providerName, channel.Name, channel.OriginalName,
+        channel.LogoUrl, channel.Category, channel.Language, channel.Country,
+        channel.ChannelNumber, channel.Quality, channel.EpgChannelId,
+        state?.IsFavorite ?? false, state?.LastSeenAtUtc ?? default, state?.PlayedAtUtc ?? default, state?.PlayCount ?? 0);
 
     private sealed record ChannelFacets(IReadOnlyList<string> Categories, IReadOnlyList<string> Languages, IReadOnlyList<string> Qualities);
     public sealed record FavoriteChannelRequest(bool IsFavorite);

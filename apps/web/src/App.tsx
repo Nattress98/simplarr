@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState, type FormEvent, type MouseEvent 
 import './App.css'
 import './auth.css'
 import './providers.css'
+import './account.css'
 import './live.css'
 import './sports.css'
 import SportPage, { type SportsBroadcast, type TeamSummary } from './sports'
@@ -16,24 +17,65 @@ import {
   unsupportedAudioMessage,
 } from './playerSupport'
 import type { AudioCompatSession, AudioCompatStatus } from './audioCompat'
+import {
+  authFetch,
+  clearSession,
+  getSession,
+  msUntilRefresh,
+  refreshSession,
+  setSession,
+  subscribeSession,
+  type AuthSession,
+  type AuthUser,
+} from './auth'
+import { readScopedJson, resolveStorageScope, writeScopedJson } from './userStorage'
 
 type Installation = {
   name: string
   authenticationEnabled: boolean
   localRegistrationEnabled: boolean
   initialAdminSetupRequired: boolean
+  emailVerificationRequired?: boolean
 }
 type ApiState = 'loading' | 'connected' | 'offline'
-type AuthScreen = 'off' | 'setup' | 'login' | 'register' | 'authenticated'
-type TokenResponse = { accessToken: string; email: string }
-type AppPage = 'home' | 'sports' | 'live' | 'guide'
+type AuthScreen = 'off' | 'checking' | 'setup' | 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'invite' | 'authenticated'
+type AuthLink = { kind: 'verify' | 'reset' | 'invite'; email: string; token: string } | null
+type AppPage = 'home' | 'sports' | 'live' | 'guide' | 'account'
 type Provider = { id: number; name: string; type: 'm3u' | 'xtream'; createdAtUtc: string; lastTestedAtUtc: string | null; lastSyncedAtUtc: string | null; lastChannelCount: number | null }
+type HouseholdMember = { id: string; email: string | null; isOwner: boolean }
+type HouseholdInviteSummary = { id: string; email: string; createdAtUtc: string; expiresAtUtc: string }
+type HouseholdSummary = { ownerUserId: string; ownerEmail: string; isOwner: boolean; members: HouseholdMember[]; invites: HouseholdInviteSummary[] }
 type ProviderDraft = { name: string; type: 'm3u' | 'xtream'; url: string; username: string; password: string }
 type ProviderTest = { channelCount: number; channels: { name: string; category: string | null; language: string | null }[] }
 type LiveChannel = { id: number; providerId: number; providerName: string; name: string; originalName: string; logoUrl: string | null; category: string | null; language: string | null; country: string | null; channelNumber: string | null; quality: string | null; epgChannelId: string | null; isFavorite: boolean; lastSeenAtUtc: string }
 type LiveChannelPage = { items: LiveChannel[]; totalCount: number; page: number; pageSize: number; categories: string[]; languages: string[]; qualities: string[] }
 type ProviderSync = { providerId: number; channelCount: number; addedCount: number; updatedCount: number; syncedAtUtc: string }
 type ResolvedStream = { url: string; isHls: boolean; isTransportStream: boolean }
+type UserPreferences = {
+  scope: string | null
+  favoriteCategories: string[]
+  followedTeams: TeamSummary[]
+  followedSports: string[]
+}
+
+function readUserPreferences(scope: string | null): UserPreferences {
+  const categories = readScopedJson('signal.favoriteCategories', scope)
+  const teams = readScopedJson('signal.followedTeams', scope)
+  const sports = readScopedJson('signal.followedSports', scope)
+  return {
+    scope,
+    favoriteCategories: Array.isArray(categories)
+      ? categories.filter((value): value is string => typeof value === 'string')
+      : [],
+    followedTeams: Array.isArray(teams)
+      ? teams.filter((item): item is TeamSummary => Boolean(item) && typeof item === 'object' &&
+        typeof (item as TeamSummary).id === 'number' && typeof (item as TeamSummary).name === 'string')
+      : [],
+    followedSports: Array.isArray(sports)
+      ? sports.filter((value): value is string => typeof value === 'string')
+      : [],
+  }
+}
 
 function selectedChannelIdFromUrl() {
   const value = new URLSearchParams(window.location.search).get('channel')
@@ -44,7 +86,7 @@ function selectedChannelIdFromUrl() {
 
 function initialAppPage(): AppPage {
   const page = window.location.hash.slice(1)
-  if (page === 'sports' || page === 'live' || page === 'guide' || page === 'home') return page
+  if (page === 'sports' || page === 'live' || page === 'guide' || page === 'home' || page === 'account') return page
   return selectedChannelIdFromUrl() === null ? 'home' : 'live'
 }
 
@@ -70,18 +112,56 @@ function pushAppState(page: AppPage, channelId: number | null = null) {
   window.history.pushState({ page, channelId }, '', next)
 }
 
+function readAuthLink(): AuthLink {
+  const params = new URLSearchParams(window.location.search)
+  const verifyEmail = params.get('verifyEmail')
+  const verifyToken = params.get('verifyToken')
+  if (verifyEmail && verifyToken) return { kind: 'verify', email: verifyEmail, token: verifyToken }
+  const resetEmail = params.get('resetEmail')
+  const resetToken = params.get('resetToken')
+  if (resetEmail && resetToken) return { kind: 'reset', email: resetEmail, token: resetToken }
+  const inviteEmail = params.get('inviteEmail')
+  const inviteToken = params.get('inviteToken')
+  if (inviteEmail && inviteToken) return { kind: 'invite', email: inviteEmail, token: inviteToken }
+  return null
+}
+
+function clearAuthLinkFromUrl() {
+  const url = new URL(window.location.href)
+  for (const key of ['verifyEmail', 'verifyToken', 'resetEmail', 'resetToken', 'inviteEmail', 'inviteToken']) url.searchParams.delete(key)
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
 function App() {
   const [installation, setInstallation] = useState<Installation | null>(null)
   const [apiState, setApiState] = useState<ApiState>('loading')
-  const [authScreen, setAuthScreen] = useState<AuthScreen>('off')
-  const [accessToken, setAccessToken] = useState('')
-  const [signedInAs, setSignedInAs] = useState('')
-  const [email, setEmail] = useState('')
+  const [authScreen, setAuthScreen] = useState<AuthScreen>('checking')
+  const [session, setSessionState] = useState<AuthSession | null>(() => getSession())
+  const [authLink, setAuthLink] = useState<AuthLink>(() => readAuthLink())
+  const [signedInAs, setSignedInAs] = useState(() => getSession()?.email ?? '')
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [needsVerification, setNeedsVerification] = useState(false)
+  const [email, setEmail] = useState(() => readAuthLink()?.email ?? '')
   const [password, setPassword] = useState('')
   const [authMessage, setAuthMessage] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [household, setHousehold] = useState<HouseholdSummary | null>(null)
+  const [householdLoading, setHouseholdLoading] = useState(false)
+  const [householdError, setHouseholdError] = useState('')
+  const [householdMessage, setHouseholdMessage] = useState('')
+  const [householdBusy, setHouseholdBusy] = useState(false)
+  const [householdVersion, setHouseholdVersion] = useState(0)
+  const [isHouseholdOwner, setIsHouseholdOwner] = useState(false)
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [deletePassword, setDeletePassword] = useState('')
+  const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteBusy, setDeleteBusy] = useState(false)
   const [providers, setProviders] = useState<Provider[]>([])
+  // Household members share the owner's providers but cannot change them;
+  // owner-only actions are hidden from members.
+  const canManageProviders = authScreen !== 'authenticated' || isHouseholdOwner
   const [providerFormOpen, setProviderFormOpen] = useState(false)
   const [editingProviderId, setEditingProviderId] = useState<number | null>(null)
   const [providerDraft, setProviderDraft] = useState<ProviderDraft>({ name: '', type: 'm3u', url: '', username: '', password: '' })
@@ -96,24 +176,11 @@ function App() {
   const [channelProvider, setChannelProvider] = useState('')
   const [channelLanguage, setChannelLanguage] = useState('')
   const [channelQuality, setChannelQuality] = useState('')
-  const [favoriteCategories, setFavoriteCategories] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('signal.favoriteCategories') ?? '[]') as string[] } catch { return [] }
-  })
-  const [followedTeams, setFollowedTeams] = useState<TeamSummary[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('signal.followedTeams') ?? '[]') as unknown
-      return Array.isArray(stored)
-        ? stored.filter((item): item is TeamSummary => Boolean(item) && typeof item === 'object' &&
-          typeof (item as TeamSummary).id === 'number' && typeof (item as TeamSummary).name === 'string')
-        : []
-    } catch { return [] }
-  })
-  const [followedSports, setFollowedSports] = useState<string[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('signal.followedSports') ?? '[]') as unknown
-      return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string') : []
-    } catch { return [] }
-  })
+  const preferenceScope = resolveStorageScope(installation?.authenticationEnabled, session?.userId)
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>(() => readUserPreferences(preferenceScope))
+  const favoriteCategories = userPreferences.favoriteCategories
+  const followedTeams = userPreferences.followedTeams
+  const followedSports = userPreferences.followedSports
   const [sportsTeam, setSportsTeam] = useState('')
   const [sportsSport, setSportsSport] = useState('')
   const [channelPageNumber, setChannelPageNumber] = useState(1)
@@ -126,26 +193,67 @@ function App() {
   const [syncBusy, setSyncBusy] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
   const [syncError, setSyncError] = useState('')
-  const providerSectionRef = useRef<HTMLElement>(null)
+  const providerSectionRef = useRef<HTMLDivElement>(null)
   const providerNameRef = useRef<HTMLInputElement>(null)
   const accountEmailRef = useRef<HTMLInputElement>(null)
   const guideFeedRef = useRef<{ key: string; items: LiveChannel[] }>({ key: '', items: [] })
   const guideRequestedLengthRef = useRef(-1)
 
+  useEffect(() => subscribeSession(next => setSessionState(next)), [])
+
+  useEffect(() => {
+    if (!session) return
+    const delay = msUntilRefresh()
+    if (delay === null) return
+    const timer = window.setTimeout(() => { void refreshSession() }, delay)
+    return () => window.clearTimeout(timer)
+  }, [session])
+
+  useEffect(() => {
+    if (apiState !== 'connected' || !installation?.authenticationEnabled) return
+    if (session === null && authScreen === 'authenticated') {
+      setAuthScreen('login')
+      setSignedInAs('')
+      setIsAdmin(false)
+      setHousehold(null)
+      setPlayingChannel(null)
+      setPlaybackRestoreError('')
+      setAuthMessage('Your session expired. Sign in again.')
+    }
+  }, [apiState, installation, session, authScreen])
+
   useEffect(() => {
     if (apiState !== 'connected' || (authScreen !== 'off' && authScreen !== 'authenticated')) return
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
-    fetch('/api/v1/providers', { headers })
+    authFetch('/api/v1/providers')
       .then(async response => { if (!response.ok) throw new Error('Could not load providers.'); return response.json() as Promise<Provider[]> })
       .then(setProviders)
       .catch(() => setProviders([]))
-  }, [apiState, authScreen, accessToken])
+  }, [apiState, authScreen, session?.userId])
 
   useEffect(() => {
-    if (!providerFormOpen) return
+    if (!providerFormOpen || appPage !== 'account') return
     providerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     providerNameRef.current?.focus({ preventScroll: true })
-  }, [providerFormOpen])
+  }, [providerFormOpen, appPage])
+
+  useEffect(() => {
+    if (apiState !== 'connected' || authScreen !== 'authenticated' || appPage !== 'account') return
+    let active = true
+    setHouseholdLoading(true)
+    setHouseholdError('')
+    authFetch('/api/v1/auth/household')
+      .then(async response => {
+        if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not load your household.'))
+        return await response.json() as HouseholdSummary
+      })
+      .then(data => { if (active) { setHousehold(data); setHouseholdLoading(false) } })
+      .catch(error => {
+        if (!active) return
+        setHouseholdError(error instanceof Error ? error.message : 'Could not load your household.')
+        setHouseholdLoading(false)
+      })
+    return () => { active = false }
+  }, [apiState, authScreen, appPage, householdVersion])
 
   useEffect(() => {
     guideRequestedLengthRef.current = -1
@@ -188,11 +296,18 @@ function App() {
       }
     }, 120)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [appPage, apiState, authScreen, accessToken, channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality, channelPageNumber, channelReloadVersion])
+  }, [appPage, apiState, authScreen, session?.userId, channelSearch, channelCategory, channelProvider, channelLanguage, channelQuality, channelPageNumber, channelReloadVersion])
 
-  useEffect(() => { localStorage.setItem('signal.favoriteCategories', JSON.stringify(favoriteCategories)) }, [favoriteCategories])
-  useEffect(() => { localStorage.setItem('signal.followedTeams', JSON.stringify(followedTeams)) }, [followedTeams])
-  useEffect(() => { localStorage.setItem('signal.followedSports', JSON.stringify(followedSports)) }, [followedSports])
+  useEffect(() => {
+    setUserPreferences(current => current.scope === preferenceScope ? current : readUserPreferences(preferenceScope))
+  }, [preferenceScope])
+
+  useEffect(() => {
+    if (userPreferences.scope !== preferenceScope) return
+    writeScopedJson('signal.favoriteCategories', preferenceScope, userPreferences.favoriteCategories)
+    writeScopedJson('signal.followedTeams', preferenceScope, userPreferences.followedTeams)
+    writeScopedJson('signal.followedSports', preferenceScope, userPreferences.followedSports)
+  }, [preferenceScope, userPreferences])
 
   // Handle browser back/forward navigation
   useEffect(() => {
@@ -213,6 +328,11 @@ function App() {
         setAppPage(page)
         return
       }
+      if (page === 'account') {
+        setPlayingChannel(null)
+        setAppPage('account')
+        return
+      }
       setPlayingChannel(null)
       setAppPage('home')
     }
@@ -222,14 +342,58 @@ function App() {
 
   useEffect(() => {
     let active = true
+    const initialLink = readAuthLink()
     Promise.all([fetch('/api/v1/health'), fetch('/api/v1/installation')])
       .then(async ([health, config]) => {
         if (!health.ok || !config.ok) throw new Error('API unavailable')
         const data = (await config.json()) as Installation
-        if (active) {
-          setInstallation(data)
-          setApiState('connected')
-          setAuthScreen(!data.authenticationEnabled ? 'off' : data.initialAdminSetupRequired ? 'setup' : 'login')
+        if (!active) return
+        setInstallation(data)
+        setApiState('connected')
+        if (!data.authenticationEnabled) {
+          setAuthScreen('off')
+          return
+        }
+        if (initialLink?.kind === 'verify') {
+          setAuthScreen('verify')
+          return
+        }
+        if (initialLink?.kind === 'reset') {
+          setAuthScreen('reset')
+          return
+        }
+        if (initialLink?.kind === 'invite') {
+          setAuthScreen('invite')
+          return
+        }
+        const existing = getSession()
+        if (!existing) {
+          setAuthScreen(data.initialAdminSetupRequired ? 'setup' : 'login')
+          return
+        }
+        setAuthScreen('checking')
+        try {
+          const meResponse = await authFetch('/api/v1/auth/me')
+          if (!meResponse.ok) {
+            clearSession()
+            if (active) setAuthScreen(data.initialAdminSetupRequired ? 'setup' : 'login')
+            return
+          }
+          const me = await meResponse.json() as AuthUser
+          if (!active) return
+          setSessionState(getSession())
+          setSignedInAs(me.email ?? getSession()?.email ?? '')
+          setIsAdmin(me.roles.includes('Administrator'))
+          setIsHouseholdOwner(me.isHouseholdOwner ?? true)
+          setAuthScreen('authenticated')
+          const channelId = selectedChannelIdFromUrl()
+          if (channelId !== null) {
+            setAppPage('live')
+            updateAppUrl('live', channelId)
+          }
+        } catch {
+          clearSession()
+          if (active) setAuthScreen(data.initialAdminSetupRequired ? 'setup' : 'login')
         }
       })
       .catch(() => { if (active) setApiState('offline') })
@@ -237,7 +401,41 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports') && (authScreen !== 'off' && authScreen !== 'authenticated')) {
+    if (!authLink || authLink.kind !== 'verify') return
+    let active = true
+    setAuthBusy(true)
+    fetch('/api/v1/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: authLink.email, token: authLink.token }),
+    }).then(async response => {
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'This verification link is invalid or has expired.'))
+      if (!active) return
+      setAuthBusy(false)
+      clearAuthLinkFromUrl()
+      setAuthLink(null)
+      setEmail(authLink.email)
+      setAuthScreen('login')
+      setNeedsVerification(false)
+      setAuthError('')
+      setAuthMessage('Email verified. You can sign in now.')
+    }).catch(error => {
+      if (!active) return
+      setAuthBusy(false)
+      clearAuthLinkFromUrl()
+      setAuthLink(null)
+      setEmail(authLink.email)
+      setAuthScreen('login')
+      setAuthMessage('')
+      setAuthError(error instanceof Error ? error.message : 'This verification link is invalid or has expired.')
+    })
+    return () => { active = false }
+  }, [authLink])
+
+  useEffect(() => {
+    // 'checking' is the initial state while a saved session is being restored;
+    // demoting to home here would bounce a refreshed #account/#live page back.
+    if ((appPage === 'live' || appPage === 'guide' || appPage === 'sports' || appPage === 'account') && (authScreen !== 'off' && authScreen !== 'authenticated' && authScreen !== 'checking')) {
       setAppPage('home')
       updateAppUrl('home', selectedChannelId)
       return
@@ -256,8 +454,7 @@ function App() {
       return
 
     const controller = new AbortController()
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
-    fetch(`/api/v1/channels/${selectedChannelId}`, { headers, signal: controller.signal })
+    authFetch(`/api/v1/channels/${selectedChannelId}`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not restore the selected channel.'))
         return await response.json() as LiveChannel
@@ -273,7 +470,7 @@ function App() {
           setPlaybackRestoreError(error instanceof Error ? error.message : 'Could not restore the selected channel.')
       })
     return () => controller.abort()
-  }, [selectedChannelId, appPage, apiState, authScreen, accessToken, playingChannel])
+  }, [selectedChannelId, appPage, apiState, authScreen, session?.userId, playingChannel])
 
   const register = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -287,9 +484,18 @@ function App() {
         body: JSON.stringify({ email, password }),
       })
       if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not create this account.'))
+      const result = await response.json().catch(() => null) as { verificationRequired?: boolean; verificationSent?: boolean } | null
       setPassword('')
       setAuthScreen('login')
-      setAuthMessage('Account created. Sign in to continue.')
+      if (result?.verificationRequired) {
+        setNeedsVerification(true)
+        setAuthMessage(result.verificationSent
+          ? 'Account created. Check your email for a verification link before signing in.'
+          : 'Account created, but the verification email could not be sent. Use "Resend verification email" below.')
+      } else {
+        setNeedsVerification(false)
+        setAuthMessage('Account created. Sign in to continue.')
+      }
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Could not create this account.')
     } finally {
@@ -297,22 +503,40 @@ function App() {
     }
   }
 
+  const loadCurrentUser = async () => {
+    const meResponse = await authFetch('/api/v1/auth/me')
+    if (!meResponse.ok) throw new Error('Could not load your account.')
+    const me = await meResponse.json() as AuthUser
+    setIsAdmin(me.roles.includes('Administrator'))
+    setIsHouseholdOwner(me.isHouseholdOwner ?? true)
+    if (me.email) setSignedInAs(me.email)
+  }
+
   const login = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAuthBusy(true)
     setAuthError('')
     setAuthMessage('')
+    setNeedsVerification(false)
     try {
       const response = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       })
-      if (!response.ok) throw new Error('Email or password was not accepted.')
-      const session = (await response.json()) as TokenResponse
-      setAccessToken(session.accessToken)
-      setSignedInAs(session.email)
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string; detail?: string; title?: string; code?: string } | null
+        if (response.status === 403 && body?.code === 'email_not_verified') {
+          setNeedsVerification(true)
+          throw new Error(body.error ?? 'Verify your email address before signing in.')
+        }
+        throw new Error(body?.detail ?? body?.error ?? 'Email or password was not accepted.')
+      }
+      const nextSession = (await response.json()) as AuthSession
+      setSession(nextSession)
+      setSignedInAs(nextSession.email)
       setPassword('')
+      await loadCurrentUser()
       setAuthScreen('authenticated')
       const channelId = selectedChannelIdFromUrl()
       if (channelId !== null) {
@@ -326,15 +550,215 @@ function App() {
     }
   }
 
+  const resendVerification = async () => {
+    if (!email.trim()) {
+      setAuthError('Enter your email address first.')
+      return
+    }
+    setAuthBusy(true)
+    setAuthError('')
+    try {
+      const response = await fetch('/api/v1/auth/resend-verification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not send the verification email.'))
+      setAuthMessage('If this account still needs verification, a new link is on its way.')
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not send the verification email.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const forgotPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setAuthBusy(true)
+    setAuthError('')
+    setAuthMessage('')
+    try {
+      const response = await fetch('/api/v1/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not request a password reset.'))
+      setAuthMessage('If an account exists for that email, a password reset link has been sent.')
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not request a password reset.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const resetPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!authLink || authLink.kind !== 'reset') return
+    setAuthBusy(true)
+    setAuthError('')
+    setAuthMessage('')
+    try {
+      const response = await fetch('/api/v1/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authLink.email, token: authLink.token, newPassword: password }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'This password reset link is invalid or has expired.'))
+      clearAuthLinkFromUrl()
+      setAuthLink(null)
+      setEmail(authLink.email)
+      setPassword('')
+      setAuthScreen('login')
+      setAuthMessage('Password updated. Sign in with your new password.')
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not reset your password.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const acceptInvite = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!authLink || authLink.kind !== 'invite') return
+    setAuthBusy(true)
+    setAuthError('')
+    setAuthMessage('')
+    try {
+      const response = await fetch('/api/v1/auth/accept-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authLink.email, token: authLink.token, password }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'This invitation link is invalid or has expired.'))
+      clearAuthLinkFromUrl()
+      setAuthLink(null)
+      setEmail(authLink.email)
+      setPassword('')
+      setAuthScreen('login')
+      setAuthMessage('Your account has been created. Sign in to continue.')
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not accept this invitation.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const logout = async () => {
-    await fetch('/api/v1/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => undefined)
-    setAccessToken('')
+    await authFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined)
+    clearSession()
+    setSessionState(null)
     setSignedInAs('')
+    setIsAdmin(false)
+    setIsHouseholdOwner(false)
+    setHousehold(null)
+    setHouseholdError('')
+    setHouseholdMessage('')
+    setInviteEmail('')
     setAuthScreen('login')
     setPlayingChannel(null)
     setPlaybackRestoreError('')
+    if (appPage === 'account') setAppPage('home')
     updateAppUrl('home')
     setAuthMessage('You have signed out.')
+  }
+
+  const deleteAccount = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setDeleteBusy(true)
+    setDeleteError('')
+    try {
+      const response = await authFetch('/api/v1/auth/delete-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: deletePassword }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not delete your account.'))
+      clearSession()
+      setSessionState(null)
+      setSignedInAs('')
+      setIsAdmin(false)
+      setIsHouseholdOwner(false)
+      setProviders([])
+      setHousehold(null)
+      setHouseholdError('')
+      setHouseholdMessage('')
+      setInviteEmail('')
+      setProviderFormOpen(false)
+      setEditingProviderId(null)
+      setProviderDraft({ name: '', type: 'm3u', url: '', username: '', password: '' })
+      setProviderTest(null)
+      setProviderError('')
+      setProviderMessage('')
+      setDeletePassword('')
+      setDeleteConfirm(false)
+      setPlayingChannel(null)
+      setPlaybackRestoreError('')
+      setAppPage('home')
+      updateAppUrl('home')
+      setAuthError('')
+      setAuthMessage('Your details have been deleted. Sign in again with another account.')
+      setAuthScreen('login')
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Could not delete your account.')
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
+  const sendHouseholdInvite = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const address = inviteEmail.trim()
+    if (!address) {
+      setHouseholdError('Enter the email address you want to invite.')
+      return
+    }
+    setHouseholdBusy(true)
+    setHouseholdError('')
+    setHouseholdMessage('')
+    try {
+      const response = await authFetch('/api/v1/auth/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: address }),
+      })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not send this invitation.'))
+      setInviteEmail('')
+      setHouseholdMessage('Invitation sent. They will get a link to set a password and join your household.')
+      setHouseholdVersion(version => version + 1)
+    } catch (error) {
+      setHouseholdError(error instanceof Error ? error.message : 'Could not send this invitation.')
+    } finally {
+      setHouseholdBusy(false)
+    }
+  }
+
+  const revokeHouseholdInvite = async (invite: HouseholdInviteSummary) => {
+    setHouseholdBusy(true)
+    setHouseholdError('')
+    try {
+      const response = await authFetch(`/api/v1/auth/invites/${invite.id}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not revoke this invitation.'))
+      setHouseholdVersion(version => version + 1)
+    } catch (error) {
+      setHouseholdError(error instanceof Error ? error.message : 'Could not revoke this invitation.')
+    } finally {
+      setHouseholdBusy(false)
+    }
+  }
+
+  const removeHouseholdMember = async (member: HouseholdMember) => {
+    setHouseholdBusy(true)
+    setHouseholdError('')
+    try {
+      const response = await authFetch(`/api/v1/auth/household/members/${member.id}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not remove this member.'))
+      setHouseholdVersion(version => version + 1)
+    } catch (error) {
+      setHouseholdError(error instanceof Error ? error.message : 'Could not remove this member.')
+    } finally {
+      setHouseholdBusy(false)
+    }
   }
 
   const providerPayload = () => ({
@@ -355,8 +779,7 @@ function App() {
   const providerRequest = async (url: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers)
     if (init.body) headers.set('Content-Type', 'application/json')
-    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-    return fetch(url, { ...init, headers })
+    return authFetch(url, { ...init, headers })
   }
 
   const navigateHome = (event?: MouseEvent<HTMLAnchorElement>) => {
@@ -395,6 +818,20 @@ function App() {
     pushAppState('live', playingChannel?.id ?? null)
   }
 
+  const navigateAccounts = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    setPlayingChannel(null)
+    setPlaybackRestoreError('')
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      pushAppState('home')
+      accountEmailRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setAppPage('account')
+    pushAppState('account')
+  }
+
   const switchLiveView = (view: 'live' | 'guide') => {
     setAppPage(view)
     pushAppState(view, playingChannel?.id ?? null)
@@ -423,7 +860,7 @@ function App() {
       setChannelPageNumber(1)
       setChannelReloadVersion(version => version + 1)
     }
-    if (failedCount > 0) setSyncError(`${failedCount} provider${failedCount === 1 ? '' : 's'} could not be synced. Check its connection from Home.`)
+    if (failedCount > 0) setSyncError(`${failedCount} provider${failedCount === 1 ? '' : 's'} could not be synced. Check its connection on the Accounts page.`)
     setSyncBusy(false)
   }
 
@@ -483,16 +920,29 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  const updatePreferences = (updater: (current: UserPreferences) => UserPreferences) => {
+    setUserPreferences(current => {
+      const base = current.scope === preferenceScope ? current : readUserPreferences(preferenceScope)
+      return { ...updater(base), scope: preferenceScope }
+    })
+  }
+
   const toggleFollowedTeam = (team: TeamSummary) => {
-    setFollowedTeams(current => current.some(item => item.id === team.id)
-      ? current.filter(item => item.id !== team.id)
-      : [...current, team])
+    updatePreferences(current => ({
+      ...current,
+      followedTeams: current.followedTeams.some(item => item.id === team.id)
+        ? current.followedTeams.filter(item => item.id !== team.id)
+        : [...current.followedTeams, team],
+    }))
   }
 
   const toggleFollowedSport = (sport: string) => {
-    setFollowedSports(current => current.includes(sport)
-      ? current.filter(item => item !== sport)
-      : [...current, sport])
+    updatePreferences(current => ({
+      ...current,
+      followedSports: current.followedSports.includes(sport)
+        ? current.followedSports.filter(item => item !== sport)
+        : [...current.followedSports, sport],
+    }))
   }
 
   const openSport = (sport: string) => {
@@ -524,7 +974,12 @@ function App() {
   }
 
   const toggleFavoriteCategory = (category: string) => {
-    setFavoriteCategories(current => current.includes(category) ? current.filter(item => item !== category) : [...current, category])
+    updatePreferences(current => ({
+      ...current,
+      favoriteCategories: current.favoriteCategories.includes(category)
+        ? current.favoriteCategories.filter(item => item !== category)
+        : [...current.favoriteCategories, category],
+    }))
   }
 
   const toggleFavoriteChannel = async (channel: LiveChannel) => {
@@ -621,10 +1076,18 @@ function App() {
   }
 
   const openSetup = () => {
-    if (authScreen === 'setup' || authScreen === 'login' || authScreen === 'register') {
+    if (authScreen !== 'off' && authScreen !== 'authenticated') {
+      setAppPage('home')
+      pushAppState('home')
       accountEmailRef.current?.focus({ preventScroll: true })
       return
     }
+    if (appPage !== 'account') {
+      setAppPage('account')
+      pushAppState('account')
+    }
+    // Household members can view shared providers but the owner manages them.
+    if (!canManageProviders) return
     if (!providerFormOpen) {
       setProviderDraft({ name: '', type: 'm3u', url: '', username: '', password: '' })
       setEditingProviderId(null)
@@ -647,6 +1110,26 @@ function App() {
 
   const authForm = authScreen === 'setup' || authScreen === 'register'
   const isSetup = authScreen === 'setup'
+  const authTitle = authScreen === 'setup' ? 'Create your administrator account'
+    : authScreen === 'register' ? 'Create an account'
+    : authScreen === 'forgot' ? 'Reset your password'
+    : authScreen === 'reset' ? 'Choose a new password'
+    : authScreen === 'invite' ? 'Accept your invitation'
+    : authScreen === 'verify' ? 'Verify your email'
+    : authScreen === 'checking' ? 'Checking your session'
+    : 'Sign in to Signal'
+  const authIntro = authScreen === 'setup' ? (installation?.localRegistrationEnabled
+      ? 'The first account becomes the administrator. Registration stays open, so more people can create their own accounts afterwards.'
+      : 'The first account becomes the administrator. Local registration is currently disabled, so this first account is the only one that can sign up.')
+    : authScreen === 'register' ? (installation?.emailVerificationRequired
+      ? 'Your account is stored on this Signal installation. We will email you a link to verify your address.'
+      : 'Your account is stored on this Signal installation.')
+    : authScreen === 'forgot' ? 'Enter your email address and we will send you a link to reset your password.'
+    : authScreen === 'reset' ? 'Enter a new password for your Signal account.'
+    : authScreen === 'invite' ? "Choose a password to create your account. Your email is verified automatically, and you will share your household's TV providers while keeping your own favourites and history."
+    : authScreen === 'verify' ? 'Confirming the verification link from your email.'
+    : authScreen === 'checking' ? 'Restoring your saved session.'
+    : 'Sign in to continue to your private installation.'
   const hour = new Date().getHours()
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
@@ -655,7 +1138,10 @@ function App() {
       <header className="topbar">
         <a className="brand" href="/" aria-label="Signal home"><span className="brand-mark">S</span><span>SIGNAL</span></a>
         <nav aria-label="Main navigation"><a className={appPage === 'home' ? 'active' : ''} href="#home" onClick={navigateHome}>Home</a><a className={appPage === 'sports' ? 'active' : ''} href="#sports" onClick={navigateSports}>Sports</a><a className={appPage === 'live' || appPage === 'guide' ? 'active' : ''} href="#live" onClick={navigateLive}>Live TV</a></nav>
-        <div className="profile" aria-label="Local installation">{installation?.name ?? 'Local'}</div>
+        <a className={`account-link ${appPage === 'account' ? 'active' : ''}`} href="#account" onClick={navigateAccounts} aria-label="Your account, household and providers">
+          <span className="account-link-mark" aria-hidden="true">{(signedInAs || 'S').charAt(0).toUpperCase()}</span>
+          <span className="account-link-text">Accounts</span>
+        </a>
       </header>
       {appPage === 'home' && <>
         {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated')
@@ -676,7 +1162,15 @@ function App() {
               <h1>Find the game.<br /><span>Choose your view.</span></h1>
               <p className="intro">Bring your channels together and find every broadcast for the fixtures you follow.</p>
               <button className="primary-button hero-cta" type="button" onClick={openSetup}>
-                {authScreen === 'setup' ? 'Create your admin account' : authScreen === 'login' ? 'Sign in to Signal' : authScreen === 'register' ? 'Create your account' : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
+                {authScreen === 'setup' ? 'Create your admin account'
+                  : authScreen === 'login' ? 'Sign in to Signal'
+                  : authScreen === 'register' ? 'Create your account'
+                  : authScreen === 'forgot' ? 'Reset your password'
+                  : authScreen === 'reset' ? 'Choose a new password'
+                  : authScreen === 'verify' ? 'Verify your email'
+                  : authScreen === 'invite' ? 'Accept your invitation'
+                  : authScreen === 'checking' ? 'Checking your session'
+                  : providerFormOpen ? 'Continue provider setup' : 'Set up a provider'}
               </button>
             </div>
             <div className="match-panel" aria-label="Sports discovery preview">
@@ -687,7 +1181,6 @@ function App() {
             <div className="hero-glow" />
           </section>}
         {providers.length > 0 && (authScreen === 'off' || authScreen === 'authenticated') && <HomeDashboard
-        accessToken={accessToken}
         favoriteCategories={favoriteCategories}
         followedTeams={followedTeams}
         followedSports={followedSports}
@@ -701,13 +1194,16 @@ function App() {
         onToggleSport={toggleFollowedSport}
         onSync={() => void syncProviders()}
       />}
-      <section className="connection" id="providers" ref={providerSectionRef}>
-        {(authScreen === 'off' || authScreen === 'authenticated') && <div className="provider-section-heading">
-          <div><p className="eyebrow">YOUR INSTALLATION</p><h2>Your TV providers</h2><p className="provider-section-description">Connect an M3U playlist or Xtream account to bring your channels into Signal.</p></div>
-          <div className="provider-heading-actions"><span className={`api-status ${apiState}`}><i />{apiState === 'connected' ? 'API connected' : apiState === 'loading' ? 'Connecting…' : 'API unavailable'}</span><button className={providerFormOpen ? 'provider-cancel-button' : 'provider-add-button'} type="button" onClick={providerFormOpen ? closeProviderForm : openSetup}>{providerFormOpen ? 'Cancel' : 'Add provider'}</button></div>
-        </div>}
-        {authScreen !== 'off' && authScreen !== 'authenticated' && <div className="auth-card">
-          <div className="auth-heading"><p className="eyebrow">{isSetup ? 'FIRST-RUN SETUP' : 'LOCAL ACCOUNT'}</p><h2>{isSetup ? 'Create your administrator account' : authForm ? 'Create an account' : 'Sign in to Signal'}</h2><p>{isSetup ? 'The first account becomes the administrator. Public sign-up closes after setup.' : authForm ? 'Your account is stored on this Signal installation.' : 'Sign in to continue to your private installation.'}</p></div>
+      </>}
+      {authScreen !== 'off' && authScreen !== 'authenticated' && <section className="connection">
+        <div className="auth-card">
+          <div className="auth-heading">
+            <p className="eyebrow">{isSetup ? 'FIRST-RUN SETUP' : authScreen === 'forgot' ? 'ACCOUNT RECOVERY' : authScreen === 'reset' ? 'PASSWORD RESET' : authScreen === 'verify' ? 'EMAIL VERIFICATION' : authScreen === 'invite' ? 'HOUSEHOLD INVITATION' : 'LOCAL ACCOUNT'}</p>
+            <h2>{authTitle}</h2>
+            <p>{authIntro}</p>
+          </div>
+          {authScreen === 'checking' && <p className="auth-message" role="status">Checking your session…</p>}
+          {authScreen === 'verify' && <p className="auth-message" role="status">Verifying your email address…</p>}
           {authForm && <form className="auth-form" onSubmit={register}>
             <label>Email<input ref={accountEmailRef} id="account-email" autoComplete="email" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
             <label>Password<input autoComplete="new-password" type="password" required minLength={12} value={password} onChange={event => setPassword(event.target.value)} /><small>12+ characters with uppercase, lowercase, number, and symbol.</small></label>
@@ -718,40 +1214,110 @@ function App() {
             <label>Password<input autoComplete="current-password" type="password" required value={password} onChange={event => setPassword(event.target.value)} /></label>
             <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Signing in…' : 'Sign in'} <span aria-hidden="true">→</span></button>
           </form>}
+          {authScreen === 'forgot' && <form className="auth-form" onSubmit={forgotPassword}>
+            <label>Email<input ref={accountEmailRef} id="account-email" autoComplete="email" type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
+            <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Sending…' : 'Send reset link'} <span aria-hidden="true">→</span></button>
+          </form>}
+          {authScreen === 'reset' && <form className="auth-form" onSubmit={resetPassword}>
+            <label>Email<input id="reset-email" type="email" readOnly value={authLink?.email ?? email} /></label>
+            <label>New password<input autoComplete="new-password" type="password" required minLength={12} value={password} onChange={event => setPassword(event.target.value)} /><small>12+ characters with uppercase, lowercase, number, and symbol.</small></label>
+            <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Updating…' : 'Update password'} <span aria-hidden="true">→</span></button>
+          </form>}
+          {authScreen === 'invite' && <form className="auth-form" onSubmit={acceptInvite}>
+            <label>Email<input id="invite-email" type="email" readOnly value={authLink?.email ?? email} /></label>
+            <label>Password<input autoComplete="new-password" type="password" required minLength={12} value={password} onChange={event => setPassword(event.target.value)} /><small>12+ characters with uppercase, lowercase, number, and symbol.</small></label>
+            <button type="submit" className="primary-button" disabled={authBusy}>{authBusy ? 'Joining…' : 'Join Signal'} <span aria-hidden="true">→</span></button>
+          </form>}
           {authError && <p className="auth-error" role="alert">{authError}</p>}
           {authMessage && <p className="auth-message" role="status">{authMessage}</p>}
-          {!isSetup && authScreen === 'login' && installation?.localRegistrationEnabled && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthScreen('register') }}>Create a local account</button>}
-          {authForm && !isSetup && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthScreen('login') }}>Back to sign in</button>}
+          <div className="auth-links">
+            {authScreen === 'login' && installation?.localRegistrationEnabled && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthMessage(''); setPassword(''); setAuthScreen('register') }}>Create a local account</button>}
+            {authScreen === 'login' && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthMessage(''); setPassword(''); setAuthScreen('forgot') }}>Forgot password?</button>}
+            {authScreen === 'login' && needsVerification && <button type="button" className="text-button" disabled={authBusy} onClick={() => void resendVerification()}>Resend verification email</button>}
+            {authForm && <button type="button" className="text-button" onClick={() => { setAuthError(''); setAuthMessage(''); setPassword(''); setAuthScreen('login') }}>{isSetup ? 'Already have an account? Sign in' : 'Back to sign in'}</button>}
+            {(authScreen === 'forgot' || authScreen === 'reset') && <button type="button" className="text-button" onClick={() => { clearAuthLinkFromUrl(); setAuthLink(null); setAuthError(''); setAuthMessage(''); setPassword(''); setAuthScreen('login') }}>Back to sign in</button>}
+          </div>
+        </div>
+      </section>}
+      {appPage === 'account' && (authScreen === 'off' || authScreen === 'authenticated') && <section className="account-page" aria-label="Account">
+        {authScreen === 'authenticated' && <div className="account-panel">
+          <div className="account-panel-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h2>Your profile</h2></div></div>
+          <p className="account-panel-note">Signed in as <strong>{signedInAs}</strong>{isAdmin ? ' with installation admin access.' : '.'} Your favourites and watched history are saved to this account.</p>
+          <div className="account-panel-actions"><button type="button" className="secondary-button" onClick={() => void logout()}>Sign out</button></div>
         </div>}
-        {(authScreen === 'off' || authScreen === 'authenticated') && <div className="provider-workspace">
-          {authScreen === 'authenticated' && <div className="provider-session"><span>Signed in as {signedInAs}</span><button type="button" className="text-button" onClick={() => void logout()}>Sign out</button></div>}
-          {providers.map(provider => <article className="provider-row" key={provider.id}>
-            <span className="provider-type">{provider.type.toUpperCase()}</span><div className="provider-details"><strong>{provider.name}</strong><small>{provider.lastTestedAtUtc ? `${provider.lastChannelCount ?? 0} channels · tested ${new Date(provider.lastTestedAtUtc).toLocaleString()}` : 'Not tested yet'}</small></div>
-            <button type="button" className="text-button" disabled={providerBusy} onClick={() => void testSavedProvider(provider)}>Test</button>
-            <button type="button" className="text-button" onClick={() => editProvider(provider)}>Edit</button>
-            <button type="button" className="text-button remove-provider" onClick={() => void deleteProvider(provider)}>Remove</button>
-          </article>)}
-          {!providerFormOpen && providers.length === 0 && <div className="provider-empty-state"><strong>No providers connected</strong><span>Choose "Add provider" to test a playlist or Xtream account.</span></div>}
-          {providerFormOpen && <form className="provider-form" onSubmit={testProvider}>
-            <div className="provider-form-heading"><div><p className="eyebrow">{editingProviderId ? 'EDIT PROVIDER' : 'NEW PROVIDER'}</p><h3>{editingProviderId ? 'Update connection' : 'Connect your IPTV'}</h3></div></div>
-            <div className="provider-fields">
-              <label>Provider name<input ref={providerNameRef} required maxLength={100} value={providerDraft.name} onChange={event => updateProviderDraft({ name: event.target.value })} placeholder="Living room IPTV" /></label>
-              <fieldset className="provider-type-field"><legend>Connection type</legend><div className="provider-type-options"><button type="button" className={providerDraft.type === 'm3u' ? 'selected' : ''} aria-pressed={providerDraft.type === 'm3u'} onClick={() => updateProviderDraft({ type: 'm3u', url: '', username: '', password: '' })}>M3U playlist</button><button type="button" className={providerDraft.type === 'xtream' ? 'selected' : ''} aria-pressed={providerDraft.type === 'xtream'} onClick={() => updateProviderDraft({ type: 'xtream', url: '', username: '', password: '' })}>Xtream</button></div></fieldset>
-              <label className="provider-url-field">{providerDraft.type === 'm3u' ? 'Playlist URL' : 'Server URL'}<input required type="url" value={providerDraft.url} onChange={event => updateProviderDraft({ url: event.target.value })} placeholder={providerDraft.type === 'm3u' ? 'https://provider.example/playlist.m3u' : 'https://provider.example:8443'} /></label>
-              {providerDraft.type === 'xtream' && <><label>Username<input required autoComplete="username" value={providerDraft.username} onChange={event => updateProviderDraft({ username: event.target.value })} /></label><label>Password<input required autoComplete="new-password" type="password" value={providerDraft.password} onChange={event => updateProviderDraft({ password: event.target.value })} /></label></>}
-            </div>
-            {editingProviderId && <small className="credential-note">Enter the full connection details again. Saved credentials are never shown.</small>}
-            <div className="provider-actions"><button className="secondary-button" type="submit" disabled={providerBusy}>{providerBusy ? 'Testing…' : 'Test connection'}</button><button className="primary-button" type="button" disabled={providerBusy || !providerTest} onClick={() => void saveProvider()}>{providerBusy ? 'Saving…' : editingProviderId ? 'Save changes' : 'Save provider'}</button></div>
-            {providerTest && <div className="provider-preview"><strong>{providerTest.channelCount} live channels found</strong><ul>{providerTest.channels.slice(0, 5).map((channel, index) => <li key={`${channel.name}-${index}`}><span>{channel.name}</span><small>{channel.category ?? 'Uncategorised'}</small></li>)}</ul></div>}
-            {providerError && <p className="auth-error" role="alert">{providerError}</p>}
-            {providerMessage && !providerTest && <p className="auth-message" role="status">{providerMessage}</p>}
-          </form>}
-          {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
+        {authScreen === 'authenticated' && <div className="account-panel">
+          <div className="account-panel-heading"><div><p className="eyebrow">HOUSEHOLD</p><h2>Household members</h2></div></div>
+          <p className="account-panel-note">Invite someone to share your TV providers. They get their own favourites and history, while the provider connection is managed for everyone by the household owner.</p>
+          {householdLoading && <p className="auth-message" role="status">Loading household…</p>}
+          {householdError && <p className="auth-error" role="alert">{householdError}</p>}
+          {household && <>
+            {household.members.length > 0 && <ul className="household-list">
+              {household.members.map(member => <li key={member.id}>
+                <span>{member.email ?? 'Unknown email'}</span>
+                {member.isOwner ? <span className="household-badge">Owner</span>
+                  : <button type="button" className="text-button remove-provider" disabled={householdBusy} onClick={() => void removeHouseholdMember(member)}>Remove</button>}
+              </li>)}
+            </ul>}
+            {household.invites.length > 0 && <ul className="household-list household-invites">
+              {household.invites.map(invite => <li key={invite.id}>
+                <span>{invite.email}</span>
+                <small>Invited · link expires {new Date(invite.expiresAtUtc).toLocaleDateString()}</small>
+                <button type="button" className="text-button" disabled={householdBusy} onClick={() => void revokeHouseholdInvite(invite)}>Revoke</button>
+              </li>)}
+            </ul>}
+          </>}
+          {isHouseholdOwner && <>
+            <form className="account-inline-form" onSubmit={sendHouseholdInvite}>
+              <label>Invite by email<input type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} placeholder="partner@example.com" /></label>
+              <button type="submit" className="primary-button" disabled={householdBusy}>{householdBusy ? 'Sending…' : 'Send invite'} <span aria-hidden="true">→</span></button>
+            </form>
+            {householdMessage && <p className="auth-message" role="status">{householdMessage}</p>}
+          </>}
         </div>}
-      </section></>}
-      {appPage === 'sports' && <SportPage key={`${sportsTeam}\u0000${sportsSport}`} accessToken={accessToken} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
+        <div className="account-panel" ref={providerSectionRef}>
+          <div className="provider-section-heading">
+            <div><p className="eyebrow">YOUR INSTALLATION</p><h2>Your TV providers</h2><p className="provider-section-description">{canManageProviders ? 'Connect an M3U playlist or Xtream account to bring your channels into Signal.' : 'These providers are shared with your household. Your household owner manages the connection.'}</p></div>
+            <div className="provider-heading-actions"><span className={`api-status ${apiState}`}><i />{apiState === 'connected' ? 'API connected' : apiState === 'loading' ? 'Connecting…' : 'API unavailable'}</span>{canManageProviders && <button className={providerFormOpen ? 'provider-cancel-button' : 'provider-add-button'} type="button" onClick={providerFormOpen ? closeProviderForm : openSetup}>{providerFormOpen ? 'Cancel' : 'Add provider'}</button>}</div>
+          </div>
+          <div className="provider-workspace">
+            {providers.map(provider => <article className="provider-row" key={provider.id}>
+              <span className="provider-type">{provider.type.toUpperCase()}</span><div className="provider-details"><strong>{provider.name}</strong><small>{provider.lastTestedAtUtc ? `${provider.lastChannelCount ?? 0} channels · tested ${new Date(provider.lastTestedAtUtc).toLocaleString()}` : 'Not tested yet'}</small></div>
+              <button type="button" className="text-button" disabled={providerBusy} onClick={() => void testSavedProvider(provider)}>Test</button>
+              {canManageProviders && <><button type="button" className="text-button" onClick={() => editProvider(provider)}>Edit</button>
+                <button type="button" className="text-button remove-provider" onClick={() => void deleteProvider(provider)}>Remove</button></>}
+            </article>)}
+            {!providerFormOpen && providers.length === 0 && <div className="provider-empty-state"><strong>No providers connected</strong><span>{canManageProviders ? 'Choose "Add provider" to test a playlist or Xtream account.' : 'Ask your household owner to connect a provider.'}</span></div>}
+            {providerFormOpen && <form className="provider-form" onSubmit={testProvider}>
+              <div className="provider-form-heading"><div><p className="eyebrow">{editingProviderId ? 'EDIT PROVIDER' : 'NEW PROVIDER'}</p><h3>{editingProviderId ? 'Update connection' : 'Connect your IPTV'}</h3></div></div>
+              <div className="provider-fields">
+                <label>Provider name<input ref={providerNameRef} required maxLength={100} value={providerDraft.name} onChange={event => updateProviderDraft({ name: event.target.value })} placeholder="Living room IPTV" /></label>
+                <fieldset className="provider-type-field"><legend>Connection type</legend><div className="provider-type-options"><button type="button" className={providerDraft.type === 'm3u' ? 'selected' : ''} aria-pressed={providerDraft.type === 'm3u'} onClick={() => updateProviderDraft({ type: 'm3u', url: '', username: '', password: '' })}>M3U playlist</button><button type="button" className={providerDraft.type === 'xtream' ? 'selected' : ''} aria-pressed={providerDraft.type === 'xtream'} onClick={() => updateProviderDraft({ type: 'xtream', url: '', username: '', password: '' })}>Xtream</button></div></fieldset>
+                <label className="provider-url-field">{providerDraft.type === 'm3u' ? 'Playlist URL' : 'Server URL'}<input required type="url" value={providerDraft.url} onChange={event => updateProviderDraft({ url: event.target.value })} placeholder={providerDraft.type === 'm3u' ? 'https://provider.example/playlist.m3u' : 'https://provider.example:8443'} /></label>
+                {providerDraft.type === 'xtream' && <><label>Username<input required autoComplete="username" value={providerDraft.username} onChange={event => updateProviderDraft({ username: event.target.value })} /></label><label>Password<input required autoComplete="new-password" type="password" value={providerDraft.password} onChange={event => updateProviderDraft({ password: event.target.value })} /></label></>}
+              </div>
+              {editingProviderId && <small className="credential-note">Enter the full connection details again. Saved credentials are never shown.</small>}
+              <div className="provider-actions"><button className="secondary-button" type="submit" disabled={providerBusy}>{providerBusy ? 'Testing…' : 'Test connection'}</button><button className="primary-button" type="button" disabled={providerBusy || !providerTest} onClick={() => void saveProvider()}>{providerBusy ? 'Saving…' : editingProviderId ? 'Save changes' : 'Save provider'}</button></div>
+              {providerTest && <div className="provider-preview"><strong>{providerTest.channelCount} live channels found</strong><ul>{providerTest.channels.slice(0, 5).map((channel, index) => <li key={`${channel.name}-${index}`}><span>{channel.name}</span><small>{channel.category ?? 'Uncategorised'}</small></li>)}</ul></div>}
+              {providerError && <p className="auth-error" role="alert">{providerError}</p>}
+              {providerMessage && !providerTest && <p className="auth-message" role="status">{providerMessage}</p>}
+            </form>}
+            {!providerFormOpen && <>{providerError && <p className="auth-error" role="alert">{providerError}</p>}{providerMessage && <p className="auth-message" role="status">{providerMessage}</p>}</>}
+          </div>
+        </div>
+        {authScreen === 'authenticated' && <div className="account-panel account-danger-panel">
+          <div className="account-panel-heading"><div><p className="eyebrow">DANGER ZONE</p><h2>Delete my details</h2></div></div>
+          <p className="account-panel-note">Deletes your account, your providers, favourites and watched history. Household members you invited are detached from the household.</p>
+          <form className="account-delete-form" onSubmit={deleteAccount}>
+            <label>Confirm your password<input autoComplete="current-password" type="password" required value={deletePassword} onChange={event => setDeletePassword(event.target.value)} /></label>
+            <label className="account-checkbox"><input type="checkbox" checked={deleteConfirm} onChange={event => setDeleteConfirm(event.target.checked)} /><span>I understand my details will be deleted.</span></label>
+            <div className="account-panel-actions"><button type="submit" className="danger-button" disabled={deleteBusy || !deleteConfirm}>{deleteBusy ? 'Deleting…' : 'Delete my details'} <span aria-hidden="true">→</span></button></div>
+          </form>
+          {deleteError && <p className="auth-error" role="alert">{deleteError}</p>}
+        </div>}
+      </section>}
+      {appPage === 'sports' && <SportPage key={`${preferenceScope ?? ''}\u0000${sportsTeam}\u0000${sportsSport}`} isAdmin={isAdmin} storageScope={preferenceScope} favoriteCategories={favoriteCategories} onPlay={playSportsBroadcast} followedTeams={followedTeams} onToggleFollow={toggleFollowedTeam} followedSports={followedSports} onToggleSport={toggleFollowedSport} initialTeam={sportsTeam} initialSport={sportsSport} />}
       {(appPage === 'live' || appPage === 'guide') && <section className="live-page" aria-label={appPage === 'guide' ? 'Guide' : 'Live TV'}>
-        {playingChannel && <ChannelPlayer key={`${playingChannel.id}:${accessToken}`} channel={playingChannel} accessToken={accessToken} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage); markChannelPlayed(playingChannel) }} />}
+        {playingChannel && <ChannelPlayer key={playingChannel.id} channel={playingChannel} onClose={() => { setPlayingChannel(null); setPlaybackRestoreError(''); updateAppUrl(appPage); markChannelPlayed(playingChannel) }} />}
         <div className="live-filters" aria-label="Filter channels">
           <label className="live-search">Search channels<input type="search" placeholder="Name or channel number" value={channelSearch} onChange={event => { setChannelSearch(event.target.value); setChannelPageNumber(1) }} /></label>
           <SmartDropdown label="Category" value={channelCategory} placeholder="All categories" options={[{ value: '__favorites', label: '★ Favourites' }, ...[...channelPage.categories].sort((a, b) => Number(favoriteCategories.includes(b)) - Number(favoriteCategories.includes(a)) || a.localeCompare(b)).map(value => ({ value, label: value }))]} favoriteValues={favoriteCategories} onToggleFavorite={toggleFavoriteCategory} onChange={value => { setChannelCategory(value); setChannelPageNumber(1) }} />
@@ -769,10 +1335,10 @@ function App() {
         </div>
         {syncMessage && <p className="live-notice" role="status">{syncMessage}</p>}{syncError && <p className="live-error" role="alert">{syncError}</p>}{channelsError && <p className="live-error" role="alert">{channelsError}</p>}{playbackRestoreError && <p className="live-error" role="alert">{playbackRestoreError}</p>}
         {channelsLoading && channelPage.items.length === 0 && <p className="live-loading" role="status">Loading channels…</p>}
-        {!channelsLoading && channelPage.totalCount === 0 && <div className="live-empty"><strong>{providers.length ? 'No channels synced yet' : 'Connect a provider to get started'}</strong><p>{providers.length ? 'Sync your provider to load its channel list.' : 'Add an M3U playlist or Xtream account to build your channel library.'}</p>{providers.length ? <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button> : <button type="button" className="secondary-button" onClick={() => navigateHome()}>Go to setup</button>}</div>}
+        {!channelsLoading && channelPage.totalCount === 0 && <div className="live-empty"><strong>{providers.length ? 'No channels synced yet' : 'Connect a provider to get started'}</strong><p>{providers.length ? 'Sync your provider to load its channel list.' : 'Add an M3U playlist or Xtream account to build your channel library.'}</p>{providers.length ? <button className="primary-button" type="button" onClick={() => void syncProviders()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync channels'}</button> : <button type="button" className="secondary-button" onClick={openSetup}>Go to setup</button>}</div>}
         {channelPage.items.length > 0 && <>
           {appPage === 'guide'
-            ? <ProgrammeGuideGrid key={accessToken} channels={channelPage.items} accessToken={accessToken} resetKey={channelQueryKey} hasMore={channelPage.items.length < channelPage.totalCount} loadingMore={channelsLoading} onLoadMore={loadMoreGuideChannels} onPlay={playChannel} />
+            ? <ProgrammeGuideGrid channels={channelPage.items} resetKey={channelQueryKey} hasMore={channelPage.items.length < channelPage.totalCount} loadingMore={channelsLoading} onLoadMore={loadMoreGuideChannels} onPlay={playChannel} />
             : <VirtualChannelGrid channels={channelPage.items} onToggleFavorite={channel => void toggleFavoriteChannel(channel)} onPlay={playChannel} onGuide={openGuide} />}
           {appPage === 'live' && channelPage.totalCount > channelPage.pageSize && <NumberedPagination page={channelPage.page} pageCount={Math.ceil(channelPage.totalCount / channelPage.pageSize)} totalCount={channelPage.totalCount} pageSize={channelPage.pageSize} onChange={setChannelPageNumber} />}
         </>}
@@ -782,9 +1348,21 @@ function App() {
   )
 }
 
+type ApiErrorBody = {
+  detail?: string
+  error?: string
+  title?: string
+  errors?: Record<string, string[] | string>
+}
+
 async function getErrorMessage(response: Response, fallback: string) {
-  const body = await response.json().catch(() => null) as { error?: string; title?: string } | null
-  return body?.error ?? body?.title ?? fallback
+  const body = await response.json().catch(() => null) as ApiErrorBody | null
+  if (!body) return fallback
+  const validationMessages = body.errors
+    ? [...new Set(Object.values(body.errors).flatMap(value => Array.isArray(value) ? value : [value]).filter(Boolean))]
+    : []
+  if (validationMessages.length > 0) return validationMessages.join(' ')
+  return body.detail ?? body.error ?? body.title ?? fallback
 }
 
 type SmartOption = { value: string; label: string }
@@ -907,7 +1485,7 @@ function formatCompatMessage(status: AudioCompatStatus): string {
   }
 }
 
-function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose: () => void }) {
+function ChannelPlayer({ channel, onClose }: { channel: LiveChannel; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const playerRef = useRef<HTMLElement>(null)
   const volumeRef = useRef<HTMLInputElement>(null)
@@ -1335,8 +1913,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
 
     const play = async () => {
       try {
-        const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
-        const response = await fetch(`/api/v1/channels/${channel.id}/play`, { headers, signal: controller.signal, cache: 'no-store' })
+        const response = await authFetch(`/api/v1/channels/${channel.id}/play`, { signal: controller.signal, cache: 'no-store' })
         if (!response.ok) throw new Error(await getErrorMessage(response, 'Could not resolve this stream.'))
         const source = await response.json() as ResolvedStream
         if (!active) return
@@ -1364,7 +1941,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
     }
     // Toggling the conversion restarts playback so the new setting applies
     // without reloading the page.
-  }, [channel.id, accessToken, transcodeEnabled])
+  }, [channel.id, transcodeEnabled])
 
   const fullscreenActive = fullscreen || pseudoFullscreen
   return <section ref={playerRef} className={`player-inline ${theatre ? 'theatre-mode' : ''} ${pseudoFullscreen ? 'pseudo-fullscreen' : ''}`} aria-labelledby="player-title">
@@ -1426,7 +2003,7 @@ function ChannelPlayer({ channel, accessToken, onClose }: { channel: LiveChannel
       {error && <p className="player-error" role="alert">{error}</p>}
       {warning && <p className="player-warning" role="status">{warning}</p>}
       {compat && <p className={`player-compat ${compat.phase === 'failed' ? 'failed' : ''}`} role="status">{compat.message}</p>}
-      <ProgrammeList channel={channel} accessToken={accessToken} />
+      <ProgrammeList channel={channel} />
     </section>
 }
 
@@ -1481,20 +2058,19 @@ function formatPlayerTime(seconds: number) {
 
 type EpgProgram = { channelId: string; title: string; description: string | null; startUtc: string; stopUtc: string; isNow: boolean }
 
-function ProgrammeList({ channel, accessToken, onClose }: { channel: LiveChannel; accessToken: string; onClose?: () => void }) {
+function ProgrammeList({ channel, onClose }: { channel: LiveChannel; onClose?: () => void }) {
   const [programs, setPrograms] = useState<EpgProgram[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [expanded, setExpanded] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
-    fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal, cache: 'no-store' })
+    authFetch(`/api/v1/channels/${channel.id}/epg`, { signal: controller.signal, cache: 'no-store' })
       .then(async response => { if (!response.ok) throw new Error(await getErrorMessage(response, 'Guide unavailable')); return response.json() as Promise<EpgProgram[]> })
       .then(data => { setPrograms(data); setLoading(false) })
       .catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : 'Guide unavailable'); setLoading(false) } })
     return () => controller.abort()
-  }, [channel.id, accessToken])
+  }, [channel.id])
   // Keep the list compact so the channel picker below stays reachable: show
   // the current programme plus what follows it until the user asks for more.
   const nowIndex = programs.findIndex(program => program.isNow)
@@ -1527,8 +2103,8 @@ const EPG_TICK_WIDTH = 88
 const EPG_TICK_COUNT = 48
 const EPG_TIMELINE_WIDTH = EPG_TICK_COUNT * EPG_TICK_WIDTH
 
-function ProgrammeGuideGrid({ channels, accessToken, resetKey, hasMore, loadingMore, onLoadMore, onPlay }: {
-  channels: LiveChannel[]; accessToken: string; resetKey: string; hasMore: boolean; loadingMore: boolean; onLoadMore: () => void; onPlay: (channel: LiveChannel) => void
+function ProgrammeGuideGrid({ channels, resetKey, hasMore, loadingMore, onLoadMore, onPlay }: {
+  channels: LiveChannel[]; resetKey: string; hasMore: boolean; loadingMore: boolean; onLoadMore: () => void; onPlay: (channel: LiveChannel) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const cacheRef = useRef(new Map<number, EpgProgram[]>())
@@ -1587,7 +2163,7 @@ function ProgrammeGuideGrid({ channels, accessToken, resetKey, hasMore, loadingM
         <div className="epg-rows" style={{ height: channels.length * EPG_ROW_HEIGHT }}>
           {visibleRows.map(index => {
             const channel = channels[index]
-            return <EpgScheduleRow key={channel.id} channel={channel} accessToken={accessToken} cache={cacheRef.current} timelineStartMs={timelineStartMs} timelineEndMs={timelineEndMs} now={now} top={index * EPG_ROW_HEIGHT} scrollLeft={scrollLeft} onPlay={() => onPlay(channel)} />
+            return <EpgScheduleRow key={channel.id} channel={channel} cache={cacheRef.current} timelineStartMs={timelineStartMs} timelineEndMs={timelineEndMs} now={now} top={index * EPG_ROW_HEIGHT} scrollLeft={scrollLeft} onPlay={() => onPlay(channel)} />
           })}
         </div>
         {loadingMore && <div className="epg-more" style={{ left: EPG_CHANNEL_WIDTH }}>Loading more channels…</div>}
@@ -1597,8 +2173,8 @@ function ProgrammeGuideGrid({ channels, accessToken, resetKey, hasMore, loadingM
   </section>
 }
 
-function EpgScheduleRow({ channel, accessToken, cache, timelineStartMs, timelineEndMs, now, top, scrollLeft, onPlay }: {
-  channel: LiveChannel; accessToken: string; cache: Map<number, EpgProgram[]>; timelineStartMs: number; timelineEndMs: number; now: Date; top: number; scrollLeft: number; onPlay: () => void
+function EpgScheduleRow({ channel, cache, timelineStartMs, timelineEndMs, now, top, scrollLeft, onPlay }: {
+  channel: LiveChannel; cache: Map<number, EpgProgram[]>; timelineStartMs: number; timelineEndMs: number; now: Date; top: number; scrollLeft: number; onPlay: () => void
 }) {
   const [programs, setPrograms] = useState<EpgProgram[]>(() => cache.get(channel.id) ?? [])
   const [error, setError] = useState('')
@@ -1611,13 +2187,12 @@ function EpgScheduleRow({ channel, accessToken, cache, timelineStartMs, timeline
       return
     }
     const controller = new AbortController()
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
-    fetch(`/api/v1/channels/${channel.id}/epg`, { headers, signal: controller.signal, cache: 'no-store' })
+    authFetch(`/api/v1/channels/${channel.id}/epg`, { signal: controller.signal, cache: 'no-store' })
       .then(async response => { if (!response.ok) throw new Error(await getErrorMessage(response, 'Guide unavailable')); return response.json() as Promise<EpgProgram[]> })
       .then(data => { cache.set(channel.id, data); setPrograms(data); setLoading(false) })
       .catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : 'Guide unavailable'); setLoading(false) } })
     return () => controller.abort()
-  }, [channel.id, accessToken, cache])
+  }, [channel.id, cache])
   const visiblePrograms = programs.filter(program => new Date(program.stopUtc).getTime() > timelineStartMs && new Date(program.startUtc).getTime() < timelineEndMs)
   const statusLeft = Math.max(12, scrollLeft - EPG_CHANNEL_WIDTH + 12)
   return <div className="epg-lane" style={{ top, width: EPG_CHANNEL_WIDTH + EPG_TIMELINE_WIDTH, height: EPG_ROW_HEIGHT }}>

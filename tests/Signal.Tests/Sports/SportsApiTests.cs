@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -193,7 +194,12 @@ public sealed class SportsApiTests
         {
             var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
             var channel = await db.Channels.SingleAsync(item => item.ExternalId == "sports-1");
-            channel.IsFavorite = true;
+            db.UserChannelStates.Add(new UserChannelState
+            {
+                WorkspaceId = "shared",
+                ChannelId = channel.Id,
+                IsFavorite = true
+            });
             await db.SaveChangesAsync();
         }
 
@@ -307,16 +313,75 @@ public sealed class SportsApiTests
         Assert.Equal("European Tour", competitionSingle.GetProperty("items")[0].GetProperty("competitionName").GetString());
     }
 
+    [Fact]
+    public async Task BroadcastsAreFilteredToEachUsersOwnChannels()
+    {
+        await using var factory = new SportsApiFactory(authenticationEnabled: true);
+        using var admin = factory.CreateClient();
+        var adminRegistration = await admin.PostAsJsonAsync("/api/v1/auth/register", new { email = "admin@example.test", password = "Admin!Password123" });
+        Assert.Equal(HttpStatusCode.Created, adminRegistration.StatusCode);
+        var adminId = (await adminRegistration.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        await SignInAsync(admin, "admin@example.test", "Admin!Password123");
+
+        using var user = factory.CreateClient();
+        var userRegistration = await user.PostAsJsonAsync("/api/v1/auth/register", new { email = "user@example.test", password = "User!Password123" });
+        Assert.Equal(HttpStatusCode.Created, userRegistration.StatusCode);
+        var userId = (await userRegistration.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        await SignInAsync(user, "user@example.test", "User!Password123");
+
+        await SeedChannelAsync(factory, name: "Admin Sports", externalId: "admin-sports", ownerUserId: adminId);
+        await SeedChannelAsync(factory, name: "User Sports", externalId: "user-sports", ownerUserId: userId);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsync("/api/v1/sports/sync", null)).StatusCode);
+        var sync = await admin.PostAsync("/api/v1/sports/sync", null);
+        Assert.Equal(HttpStatusCode.OK, sync.StatusCode);
+        var syncResult = await sync.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, syncResult.GetProperty("broadcastCount").GetInt32());
+
+        var adminPage = await admin.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        var adminFixture = Assert.Single(adminPage.GetProperty("items").EnumerateArray());
+        var adminBroadcast = Assert.Single(adminFixture.GetProperty("broadcasts").EnumerateArray());
+        Assert.Equal("Admin Sports", adminBroadcast.GetProperty("channelName").GetString());
+
+        var userPage = await user.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        var userFixture = Assert.Single(userPage.GetProperty("items").EnumerateArray());
+        var userBroadcast = Assert.Single(userFixture.GetProperty("broadcasts").EnumerateArray());
+        Assert.Equal("User Sports", userBroadcast.GetProperty("channelName").GetString());
+
+        var userChannelId = userBroadcast.GetProperty("channelId").GetInt32();
+        Assert.Equal(HttpStatusCode.OK, (await user.PutAsJsonAsync($"/api/v1/channels/{userChannelId}/favorite", new { isFavorite = true })).StatusCode);
+
+        var userFixtures = await user.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.True(userFixtures.GetProperty("items")[0].GetProperty("broadcasts")[0].GetProperty("isFavorite").GetBoolean());
+        var adminFixtures = await admin.GetFromJsonAsync<JsonElement>("/api/v1/sports/fixtures");
+        Assert.False(adminFixtures.GetProperty("items")[0].GetProperty("broadcasts")[0].GetProperty("isFavorite").GetBoolean());
+
+        var fixtureId = adminFixture.GetProperty("id").GetInt32();
+        var adminBroadcasts = await admin.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts");
+        Assert.Equal("Admin Sports", Assert.Single(adminBroadcasts.EnumerateArray()).GetProperty("channelName").GetString());
+        var userBroadcasts = await user.GetFromJsonAsync<JsonElement>($"/api/v1/sports/fixtures/{fixtureId}/broadcasts");
+        Assert.Equal("User Sports", Assert.Single(userBroadcasts.EnumerateArray()).GetProperty("channelName").GetString());
+    }
+
+    private static async Task SignInAsync(HttpClient client, string email, string password)
+    {
+        var login = await client.PostAsJsonAsync("/api/v1/auth/login", new { email, password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+    }
+
     private static async Task SeedChannelAsync(
         SportsApiFactory factory,
         string name = "Sky Sports Main Event",
         string language = "English",
         string quality = "HD",
-        string externalId = "sports-1")
+        string externalId = "sports-1",
+        string? ownerUserId = null)
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
-        var provider = await db.Providers.FirstOrDefaultAsync(item => item.Name == "Test IPTV");
+        var provider = await db.Providers.FirstOrDefaultAsync(item => item.Name == "Test IPTV" && item.OwnerUserId == ownerUserId);
         if (provider is null)
         {
             provider = new IptvProvider
@@ -324,6 +389,7 @@ public sealed class SportsApiTests
                 Name = "Test IPTV",
                 Type = "m3u",
                 ProtectedCredentials = "unused",
+                OwnerUserId = ownerUserId,
                 CreatedAtUtc = DateTime.UtcNow
             };
             db.Providers.Add(provider);
@@ -342,8 +408,7 @@ public sealed class SportsApiTests
             EpgChannelId = $"sports.{externalId}",
             SearchText = $"{name} sports".ToLowerInvariant(),
             ProtectedStreamUrl = "unused",
-            IsAvailable = true,
-            LastSeenAtUtc = DateTime.UtcNow
+            IsAvailable = true
         });
         await db.SaveChangesAsync();
     }
@@ -449,7 +514,13 @@ public sealed class SportsApiTests
         }
     }
 
-    private sealed class SportsApiFactory(bool live = false, bool configured = true, DateTime? extraKickoff = null, bool sportEvent = false, bool dartsEvent = false) : WebApplicationFactory<Program>
+    private sealed class SportsApiFactory(
+        bool live = false,
+        bool configured = true,
+        DateTime? extraKickoff = null,
+        bool sportEvent = false,
+        bool dartsEvent = false,
+        bool authenticationEnabled = false) : WebApplicationFactory<Program>
     {
         public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), $"signal-sports-{Guid.NewGuid():N}.db");
 
@@ -459,7 +530,8 @@ public sealed class SportsApiTests
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Database:Path"] = DatabasePath,
-                ["Authentication:Enabled"] = "false",
+                ["Authentication:Enabled"] = authenticationEnabled.ToString(),
+                ["Authentication:LocalRegistrationEnabled"] = authenticationEnabled.ToString(),
                 ["Sports:BackgroundSyncEnabled"] = "false"
             }));
             builder.ConfigureServices(services =>

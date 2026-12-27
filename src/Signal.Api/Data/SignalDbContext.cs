@@ -9,8 +9,10 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
 {
     public DbSet<InstallationSettings> Installation => Set<InstallationSettings>();
     public DbSet<AuthSession> AuthSessions => Set<AuthSession>();
+    public DbSet<HouseholdInvite> HouseholdInvites => Set<HouseholdInvite>();
     public DbSet<IptvProvider> Providers => Set<IptvProvider>();
     public DbSet<LiveChannel> Channels => Set<LiveChannel>();
+    public DbSet<UserChannelState> UserChannelStates => Set<UserChannelState>();
     public DbSet<Competition> Competitions => Set<Competition>();
     public DbSet<Team> Teams => Set<Team>();
     public DbSet<Fixture> Fixtures => Set<Fixture>();
@@ -28,6 +30,22 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.Property(x => x.InitialAdminCreated).IsRequired();
             entity.Property(x => x.CreatedAtUtc).IsRequired();
         });
+        modelBuilder.Entity<ApplicationUser>(entity =>
+        {
+            entity.Property(x => x.HouseholdOwnerUserId).HasMaxLength(450);
+            entity.HasIndex(x => x.HouseholdOwnerUserId);
+        });
+        modelBuilder.Entity<HouseholdInvite>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Email).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.InviterUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.HouseholdOwnerUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => new { x.HouseholdOwnerUserId, x.Email });
+            entity.HasIndex(x => new { x.HouseholdOwnerUserId, x.AcceptedAtUtc, x.RevokedAtUtc });
+        });
         modelBuilder.Entity<AuthSession>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -43,8 +61,10 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
             entity.Property(x => x.Type).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.OwnerUserId).HasMaxLength(450);
             entity.Property(x => x.ProtectedCredentials).IsRequired();
             entity.HasIndex(x => x.Name);
+            entity.HasIndex(x => x.OwnerUserId);
         });
         modelBuilder.Entity<LiveChannel>(entity =>
         {
@@ -56,10 +76,18 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options) :
             entity.Property(x => x.SearchText).HasMaxLength(1800).IsRequired();
             entity.HasOne(x => x.Provider).WithMany().HasForeignKey(x => x.ProviderId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => new { x.ProviderId, x.SyncKey }).IsUnique();
-            entity.HasIndex(x => new { x.IsAvailable, x.Category, x.IsFavorite, x.Name });
+            entity.HasIndex(x => new { x.IsAvailable, x.Category, x.Name });
             entity.HasIndex(x => new { x.IsAvailable, x.Language });
             entity.HasIndex(x => new { x.IsAvailable, x.Quality });
             entity.HasIndex(x => x.EpgChannelId);
+        });
+        modelBuilder.Entity<UserChannelState>(entity =>
+        {
+            entity.HasKey(x => new { x.WorkspaceId, x.ChannelId });
+            entity.Property(x => x.WorkspaceId).HasMaxLength(450).IsRequired();
+            entity.HasOne(x => x.Channel).WithMany().HasForeignKey(x => x.ChannelId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.WorkspaceId, x.IsFavorite });
+            entity.HasIndex(x => new { x.ChannelId, x.WorkspaceId });
         });
 
         // Sports entities configuration
