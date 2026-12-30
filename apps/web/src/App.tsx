@@ -402,7 +402,10 @@ function App() {
         setInstallation(data)
         setApiState('connected')
         if (!data.authenticationEnabled) {
+          // A private local installation has no sign-in, so the visitor owns
+          // the install: grant admin access (e.g. the sports sync button).
           setAuthScreen('off')
+          setIsAdmin(true)
           return
         }
         if (initialLink?.kind === 'verify') {
