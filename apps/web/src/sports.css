@@ -530,6 +530,13 @@
   line-height: 1.35;
 }
 
+.sport-event-sessions {
+  color: #9a9aa4;
+  font-size: .72rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
 .sport-follow {
   flex-shrink: 0;
   width: 22px;

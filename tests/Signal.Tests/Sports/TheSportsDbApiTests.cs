@@ -187,6 +187,17 @@ public sealed class TheSportsDbApiTests
         Assert.Equal(new DateTime(2026, 12, 27, 12, 30, 0, DateTimeKind.Utc), fixture.ScheduledAtUtc);
         // Still date-only for broadcast matching so evening broadcasts are not excluded.
         Assert.False(fixture.HasExactStartTime);
+
+        // Every session is exposed, with ends inferred from the next session's
+        // start; the final session has no known end.
+        var sessions = Assert.IsAssignableFrom<IReadOnlyList<ExternalFixtureSession>>(fixture.Sessions);
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal("Afternoon Session", sessions[0].Label);
+        Assert.Equal(new DateTime(2026, 12, 27, 12, 30, 0, DateTimeKind.Utc), sessions[0].StartUtc);
+        Assert.Equal(new DateTime(2026, 12, 27, 19, 0, 0, DateTimeKind.Utc), sessions[0].EndUtc);
+        Assert.Equal("Evening Session", sessions[1].Label);
+        Assert.Equal(new DateTime(2026, 12, 27, 19, 0, 0, DateTimeKind.Utc), sessions[1].StartUtc);
+        Assert.Null(sessions[1].EndUtc);
     }
 
     [Fact]
@@ -231,6 +242,11 @@ public sealed class TheSportsDbApiTests
         var fixture = Assert.Single(snapshot.Fixtures);
         Assert.Equal(new DateTime(2026, 7, 20, 18, 0, 0, DateTimeKind.Utc), fixture.ScheduledAtUtc);
         Assert.False(fixture.HasExactStartTime);
+
+        var session = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ExternalFixtureSession>>(fixture.Sessions));
+        Assert.Equal("Evening Session", session.Label);
+        Assert.Equal(new DateTime(2026, 7, 20, 18, 0, 0, DateTimeKind.Utc), session.StartUtc);
+        Assert.Null(session.EndUtc);
     }
 
     [Fact]

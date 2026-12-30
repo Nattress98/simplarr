@@ -712,6 +712,9 @@ namespace Signal.Api.Data.Migrations
                     b.Property<DateTime>("ScheduledAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SessionsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(40)

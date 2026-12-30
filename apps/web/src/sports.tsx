@@ -30,6 +30,12 @@ export type SportsBroadcast = {
   isFavorite: boolean
 }
 
+export type FixtureSession = {
+  label: string
+  startUtc: string
+  endUtc: string | null
+}
+
 type FixtureSummary = {
   id: number
   competitionId: number
@@ -45,6 +51,7 @@ type FixtureSummary = {
   name: string | null
   venue: string | null
   hasExactStartTime: boolean
+  sessions: FixtureSession[] | null
 }
 
 type CompetitionSummary = {
@@ -213,6 +220,15 @@ function broadcastTitle(broadcast: SportsBroadcast) {
     ? `Possible match (${broadcast.matchConfidence}%)`
     : `Confirmed match (${broadcast.matchConfidence}%)`
   return `${parts.join(' · ')} — ${confidence}`
+}
+
+// The final session of a darts day has no stated end time, so only its start
+// is shown; earlier sessions end when the next session starts.
+function sessionTimeLabel(session: FixtureSession) {
+  const time = session.endUtc
+    ? `${formatTime(session.startUtc)}–${formatTime(session.endUtc)}`
+    : formatTime(session.startUtc)
+  return `${session.label} ${time}`
 }
 
 const COLLAPSED_BROADCASTS = 3
@@ -709,6 +725,10 @@ function SportPage({
                     : <div className="sport-row-event">
                       <span className="sport-event-name">{fixture.name ?? fixture.competitionName}</span>
                       {fixture.venue && <span className="sport-event-venue">{fixture.venue}</span>}
+                      {fixture.sessions && fixture.sessions.length > 1 &&
+                        <span className="sport-event-sessions">
+                          {fixture.sessions.map(session => sessionTimeLabel(session)).join(' · ')}
+                        </span>}
                     </div>}
 
                   {hasScore && <div className="sport-row-score" aria-label={`${fixture.homeScore} to ${fixture.awayScore}`}>

@@ -235,6 +235,17 @@ public sealed class SportsApiTests
         var fixture = darts.GetProperty("items")[0];
         Assert.False(fixture.GetProperty("hasExactStartTime").GetBoolean());
         Assert.Equal(DateTime.UtcNow.Date, fixture.GetProperty("scheduledAtUtc").GetDateTime().Date);
+
+        // All sessions are exposed with their start/end times.
+        var sessions = fixture.GetProperty("sessions").EnumerateArray().ToArray();
+        Assert.Equal(2, sessions.Length);
+        Assert.Equal("Afternoon Session", sessions[0].GetProperty("label").GetString());
+        Assert.Equal(DateTime.UtcNow.Date.AddHours(12).AddMinutes(30), sessions[0].GetProperty("startUtc").GetDateTime());
+        Assert.Equal(DateTime.UtcNow.Date.AddHours(19), sessions[0].GetProperty("endUtc").GetDateTime());
+        Assert.Equal("Evening Session", sessions[1].GetProperty("label").GetString());
+        Assert.Equal(DateTime.UtcNow.Date.AddHours(19), sessions[1].GetProperty("startUtc").GetDateTime());
+        Assert.Equal(JsonValueKind.Null, sessions[1].GetProperty("endUtc").ValueKind);
+
         var broadcast = Assert.Single(fixture.GetProperty("broadcasts").EnumerateArray());
         Assert.Equal("UK ★ SKY SPORTS F1 FHD", broadcast.GetProperty("channelName").GetString());
         Assert.Equal(DateTime.UtcNow.Date.AddHours(12).AddMinutes(30), broadcast.GetProperty("startUtc").GetDateTime());
@@ -482,7 +493,12 @@ public sealed class SportsApiTests
                     "test:darts-event", "test:darts", null, null, data.Kickoff.Date,
                     FixtureStatus.Scheduled, null, null,
                     "Paddy Power World Darts Championship Round 3 Day 1", "Alexandra Palace",
-                    HasExactStartTime: false));
+                    HasExactStartTime: false,
+                    Sessions:
+                    [
+                        new ExternalFixtureSession("Afternoon Session", data.Kickoff.Date.AddHours(12).AddMinutes(30), data.Kickoff.Date.AddHours(19)),
+                        new ExternalFixtureSession("Evening Session", data.Kickoff.Date.AddHours(19), null)
+                    ]));
             }
 
             return Task.FromResult(new SportsDataSnapshot(competitions, teams, fixtures));

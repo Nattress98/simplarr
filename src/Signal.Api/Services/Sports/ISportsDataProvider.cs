@@ -50,7 +50,15 @@ public sealed record ExternalFixture(
     int? AwayScore,
     string? Name = null,
     string? Venue = null,
-    bool HasExactStartTime = true);
+    bool HasExactStartTime = true,
+    IReadOnlyList<ExternalFixtureSession>? Sessions = null);
+
+/// <summary>
+/// One session of a multi-session event such as a darts day (afternoon and
+/// evening sessions). <see cref="EndUtc"/> is derived from the next session's
+/// start where the provider does not state it, and is null for the final session.
+/// </summary>
+public sealed record ExternalFixtureSession(string Label, DateTime StartUtc, DateTime? EndUtc);
 
 /// <summary>A complete snapshot from an external fixture provider.</summary>
 public sealed record SportsDataSnapshot(

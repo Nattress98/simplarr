@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Signal.Api.Data;
@@ -363,7 +364,21 @@ public static class SportsEndpoints
         fixture.Competition?.Sport ?? "Soccer",
         fixture.Name,
         fixture.Venue,
-        fixture.HasExactStartTime);
+        fixture.HasExactStartTime,
+        ToSessions(fixture));
+
+    private static IReadOnlyList<FixtureSessionSummary>? ToSessions(Fixture fixture)
+    {
+        if (string.IsNullOrWhiteSpace(fixture.SessionsJson)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<List<FixtureSessionSummary>>(fixture.SessionsJson);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static int QualityRank(string? quality) => quality?.ToUpperInvariant() switch
     {

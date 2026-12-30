@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Signal.Api.Data;
@@ -130,6 +131,9 @@ public sealed class SportsSyncService(
             fixture.Venue = item.Venue;
             fixture.ScheduledAtUtc = item.ScheduledAtUtc;
             fixture.HasExactStartTime = item.HasExactStartTime;
+            fixture.SessionsJson = item.Sessions is { Count: > 0 } sessions
+                ? JsonSerializer.Serialize(sessions)
+                : null;
             fixture.Status = item.Status;
             fixture.HomeScore = item.HomeScore;
             fixture.AwayScore = item.AwayScore;

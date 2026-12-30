@@ -20,6 +20,12 @@ public sealed class Fixture
     /// placeholder, not a real start time), as with some darts and golf events.
     /// </summary>
     public bool HasExactStartTime { get; set; } = true;
+    /// <summary>
+    /// JSON-serialised session schedule for multi-session events such as darts
+    /// days (e.g. afternoon and evening sessions). Null when the event has a
+    /// single known start time.
+    /// </summary>
+    public string? SessionsJson { get; set; }
     public string Status { get; set; } = FixtureStatus.Scheduled;
     public int? HomeScore { get; set; }
     public int? AwayScore { get; set; }
@@ -72,6 +78,11 @@ public static class FixtureStatus
     };
 }
 
+/// <summary>
+/// One session of a multi-session fixture such as a darts day.
+/// </summary>
+public sealed record FixtureSessionSummary(string Label, DateTime StartUtc, DateTime? EndUtc);
+
 /// <summary>Fixture representation returned by the public API.</summary>
 public sealed record FixtureSummary(
     int Id,
@@ -87,7 +98,8 @@ public sealed record FixtureSummary(
     string Sport = "Soccer",
     string? Name = null,
     string? Venue = null,
-    bool HasExactStartTime = true);
+    bool HasExactStartTime = true,
+    IReadOnlyList<FixtureSessionSummary>? Sessions = null);
 
 /// <summary>Page of fixtures with facets used to populate frontend filters.</summary>
 public sealed record FixturePage(

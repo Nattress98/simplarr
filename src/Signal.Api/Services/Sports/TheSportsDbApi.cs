@@ -25,7 +25,7 @@ public sealed class TheSportsDbApi(
     private DateTime _lastRequestAtUtc = DateTime.MinValue;
     private DateTime _rateLimitedUntilUtc = DateTime.MinValue;
     private static readonly Regex SessionTimePattern = new(
-        @"\bSession\s*\(\s*(\d{1,2}):?(\d{2})\s*(GMT|UTC|BST|CET|CEST)\s*\)",
+        @"\b(?<label>[A-Za-z][A-Za-z ]{0,30}Session)\s*\(\s*(?<hour>\d{1,2}):?(?<minute>\d{2})\s*(?<zone>GMT|UTC|BST|CET|CEST)\s*\)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Dictionary<string, (string Country, string Region)> LeagueAreas = new(StringComparer.Ordinal)
     {
@@ -341,7 +341,8 @@ public sealed class TheSportsDbApi(
                 awayScore,
                 isTeamEvent ? null : eventName,
                 ReadString(item, "strVenue"),
-                scheduled.Value.HasExactStartTime);
+                scheduled.Value.HasExactStartTime,
+                scheduled.Value.Sessions);
         }
     }
 
@@ -376,7 +377,7 @@ public sealed class TheSportsDbApi(
                 ? number
                 : null;
 
-    private static (DateTime ScheduledAtUtc, bool HasExactStartTime)? ReadSchedule(JsonElement item)
+    private static (DateTime ScheduledAtUtc, bool HasExactStartTime, IReadOnlyList<ExternalFixtureSession>? Sessions)? ReadSchedule(JsonElement item)
     {
         var timestamp = ReadString(item, "strTimestamp");
         var date = ReadString(item, "dateEvent");
@@ -388,52 +389,70 @@ public sealed class TheSportsDbApi(
             DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedTimestamp))
         {
             var hasExactTime = HasNonMidnightTime(time) || parsedTimestamp.TimeOfDay != TimeSpan.Zero;
-            if (!hasExactTime && TryReadSessionStartUtc(
-                    string.IsNullOrWhiteSpace(date) ? parsedTimestamp.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : date,
-                    ReadString(item, "strResult"),
-                    out var sessionStartUtc))
+            if (!hasExactTime)
             {
                 // Darts events are day/session records, so keep the fixture
-                // date-only for broadcast matching while exposing the session
+                // date-only for broadcast matching while exposing every session
                 // start for display instead of a misleading 00:00.
-                return (sessionStartUtc, false);
+                var sessions = ReadSessions(
+                    string.IsNullOrWhiteSpace(date) ? parsedTimestamp.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : date,
+                    ReadString(item, "strResult"));
+                if (sessions.Count > 0)
+                    return (sessions.Min(session => session.StartUtc), false, sessions);
             }
-            return (parsedTimestamp.UtcDateTime, hasExactTime);
+            return (parsedTimestamp.UtcDateTime, hasExactTime, null);
         }
 
         if (string.IsNullOrWhiteSpace(date)) return null;
         var hasExactTimeFromTime = HasNonMidnightTime(time);
-        if (!hasExactTimeFromTime && TryReadSessionStartUtc(date, ReadString(item, "strResult"), out var fallbackSessionStartUtc))
-            return (fallbackSessionStartUtc, false);
+        if (!hasExactTimeFromTime)
+        {
+            var fallbackSessions = ReadSessions(date, ReadString(item, "strResult"));
+            if (fallbackSessions.Count > 0)
+                return (fallbackSessions.Min(session => session.StartUtc), false, fallbackSessions);
+        }
         var combined = hasExactTimeFromTime ? $"{date}T{time}" : date;
         return DateTimeOffset.TryParse(combined, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedDate)
-            ? (parsedDate.UtcDateTime, hasExactTimeFromTime)
+            ? (parsedDate.UtcDateTime, hasExactTimeFromTime, null)
             : null;
     }
 
-    private static bool TryReadSessionStartUtc(string? date, string? schedule, out DateTime startUtc)
+    /// <summary>
+    /// Extracts every session from a TheSportsDB schedule such as
+    /// "Afternoon Session (1230 GMT) … Evening Session (1900 GMT)". Providers
+    /// only state session starts, so each session's end is inferred from the
+    /// next session's start; the final session has no known end.
+    /// </summary>
+    private static IReadOnlyList<ExternalFixtureSession> ReadSessions(string? date, string? schedule)
     {
-        startUtc = default;
-        if (string.IsNullOrWhiteSpace(date) || string.IsNullOrWhiteSpace(schedule)) return false;
-        if (!DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
-            return false;
+        if (string.IsNullOrWhiteSpace(date) || string.IsNullOrWhiteSpace(schedule)) return [];
+        if (!DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)) return [];
 
-        var match = SessionTimePattern.Match(schedule);
-        if (!match.Success) return false;
-        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hour) ||
-            !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minute) ||
-            hour > 23 || minute > 59)
-            return false;
-
-        var offsetHours = match.Groups[3].Value.ToUpperInvariant() switch
+        var sessions = new List<ExternalFixtureSession>();
+        foreach (Match match in SessionTimePattern.Matches(schedule))
         {
-            "BST" or "CET" => 1,
-            "CEST" => 2,
-            _ => 0
-        };
-        // TheSportsDB's session labels are local times; convert to UTC.
-        startUtc = day.AddHours(hour - offsetHours).AddMinutes(minute);
-        return true;
+            if (!int.TryParse(match.Groups["hour"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hour) ||
+                !int.TryParse(match.Groups["minute"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minute) ||
+                hour > 23 || minute > 59)
+                continue;
+
+            var offsetHours = match.Groups["zone"].Value.ToUpperInvariant() switch
+            {
+                "BST" or "CET" => 1,
+                "CEST" => 2,
+                _ => 0
+            };
+            // TheSportsDB's session labels are local times; convert to UTC.
+            var label = match.Groups["label"].Value.Trim();
+            var startUtc = day.AddHours(hour - offsetHours).AddMinutes(minute);
+            sessions.Add(new ExternalFixtureSession(label, startUtc, null));
+        }
+
+        // Infer each session's end from the next session's start.
+        for (var index = 0; index < sessions.Count - 1; index++)
+            sessions[index] = sessions[index] with { EndUtc = sessions[index + 1].StartUtc };
+
+        return sessions;
     }
 
     private static bool HasNonMidnightTime(string? time) =>
